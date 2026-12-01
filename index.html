@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dreamsphere</title>
+<meta name="description" content="A psychedelic journey through living fractal worlds, for Meta Quest.">
+<meta name="theme-color" content="#07040f">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<style>
+  :root { --bg:#07040f; --fg:#f3ecff; --muted:#b8a9d9; --accent:#c48bff; --accent2:#5ee6d0; --line:rgba(255,255,255,.14); }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; overflow:hidden; }
+  canvas { display:block; touch-action:none; }
+  #overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:radial-gradient(ellipse at center, rgba(40,10,70,.6), rgba(5,2,12,.95)); z-index:10; transition:opacity .8s; padding:16px; box-sizing:border-box; overflow:auto; }
+  #overlay.hidden { opacity:0; pointer-events:none; }
+  .card { max-width:580px; width:100%; text-align:center; margin:auto; }
+  h1 { font-weight:300; letter-spacing:.35em; font-size:clamp(28px,6vw,50px); margin:0 0 4px; background:linear-gradient(90deg,var(--accent),var(--accent2),#ffd36e,#ff6fb5,var(--accent)); background-size:300% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; animation:shift 8s linear infinite; }
+  @keyframes shift { to { background-position:300% 0; } }
+  p { color:var(--muted); line-height:1.5; margin:6px 0; }
+  .warn { font-size:12.5px; border:1px solid rgba(196,139,255,.35); border-radius:10px; padding:8px 12px; margin:14px 0; color:var(--muted); }
+  .opts { display:grid; gap:10px; margin:14px 0; text-align:left; }
+  .opt { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .opt > span { font-size:14px; }
+  .opt small { display:block; color:var(--muted); font-size:12px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
+  .seg input { display:none; }
+  .seg label { padding:7px 13px; font-size:13px; cursor:pointer; color:var(--muted); }
+  .seg input:checked + label { background:linear-gradient(90deg,rgba(196,139,255,.5),rgba(94,230,208,.4)); color:var(--fg); }
+  .buttons { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+  button { font:inherit; font-size:16px; padding:13px 18px; border-radius:999px; border:1px solid rgba(255,255,255,.18); background:rgba(255,255,255,.06); color:var(--fg); cursor:pointer; transition:background .2s, transform .2s; }
+  button:hover:not(:disabled) { background:rgba(196,139,255,.22); transform:translateY(-1px); }
+  button.primary { background:linear-gradient(90deg,rgba(196,139,255,.55),rgba(94,230,208,.45)); }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+  details { margin-top:14px; text-align:left; font-size:13px; color:var(--muted); }
+  summary { cursor:pointer; color:var(--fg); }
+  details ul { padding-left:18px; margin:8px 0; line-height:1.65; }
+  b { color:var(--fg); font-weight:500; }
+  #hud { position:fixed; left:16px; bottom:16px; right:16px; font-size:12.5px; color:var(--muted); z-index:5; pointer-events:none; text-shadow:0 1px 4px #000; white-space:pre-wrap; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="overlay">
+  <div class="card">
+    <h1>DREAMSPHERE</h1>
+    <p>Fly portal to portal through ten kinds of living fractal world. Every journey is shuffled, the worlds keep changing around you, and the music is generated as you go.</p>
+    <div class="warn">Intense colour, pattern and motion. Skip this if you have photosensitive epilepsy or get motion sick easily. Take the headset off any time you feel unwell.</div>
+    <div class="opts">
+      <div class="opt"><span>Mode<small>Journey flies you on a 12-minute ride; in Pilot you steer, forever.</small></span><div class="seg">
+        <input type="radio" name="mode" id="m-j" value="journey" checked><label for="m-j">Journey</label>
+        <input type="radio" name="mode" id="m-p" value="pilot"><label for="m-p">Pilot</label></div></div>
+      <div class="opt"><span>Speed</span><div class="seg">
+        <input type="radio" name="speed" id="s-g" value="0.55"><label for="s-g">Gentle</label>
+        <input type="radio" name="speed" id="s-n" value="1" checked><label for="s-n">Normal</label>
+        <input type="radio" name="speed" id="s-w" value="1.7"><label for="s-w">Wild</label></div></div>
+      <div class="opt"><span>Comfort vignette<small>Darkens the edges when moving fast.</small></span><div class="seg">
+        <input type="radio" name="comfort" id="c-on" value="on" checked><label for="c-on">On</label>
+        <input type="radio" name="comfort" id="c-off" value="off"><label for="c-off">Off</label></div></div>
+      <div class="opt"><span>Quality</span><div class="seg">
+        <input type="radio" name="quality" id="q-s" value="smooth" checked><label for="q-s">Smooth</label>
+        <input type="radio" name="quality" id="q-h" value="sharp"><label for="q-h">Sharp</label></div></div>
+    </div>
+    <div class="buttons">
+      <button id="btnVR" class="primary" disabled>Checking for VR…</button>
+      <button id="btnMR" disabled>Mixed reality portal</button>
+      <button id="btnFlat">Preview on this screen</button>
+    </div>
+    <details open>
+      <summary>Your powers</summary>
+      <ul>
+        <li><b>Right trigger (hold)</b>: summon the light-bird flock to your hand and paint mirrored light that sings</li>
+        <li><b>Left trigger</b>: shockwave. A ripple bends the whole world outward from your hand</li>
+        <li><b>A</b>: mutate the world's shape and colours · <b>B</b>: kaleidoscope (fold space ×3, ×5, ×8)</li>
+        <li><b>X</b>: open a portal to the next world · <b>Y</b>: melt reality</li>
+        <li><b>Grip (hold)</b>: warp boost</li>
+        <li><b>Left stick</b>: Journey = faster/slower · Pilot = fly where your left hand points</li>
+        <li><b>Right stick</b>: ↔ snap turn · ↕ colour (Journey) or up/down (Pilot)</li>
+        <li><b>Hands</b>: right pinch = summon/paint, left pinch = shockwave, double-pinch left = portal, double-pinch right = mutate</li>
+        <li><b>On screen</b>: drag to look · hold F paint/summon · 1 shockwave · A or 2 mutate · B or 3 kaleidoscope · Y or 4 melt · 5 surprise · X or Space portal · Shift warp · WASD/Q/E fly (Pilot) · M music</li>
+      </ul>
+    </details>
+  </div>
+</div>
+<script type="module" src="./js/main.js?v=10"></script>
+<script>if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));</script>
+</body>
+</html>
