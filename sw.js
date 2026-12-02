@@ -1,7 +1,7 @@
 // Network first so updates arrive at once; the cache lets it start offline.
-const CACHE = 'dreamsphere-v16';
+const CACHE = 'dreamsphere-v17';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './vendor/three.module.js',
-  './js/main.js?v=16', './js/music.js?v=16', './js/shaders.js?v=16', './icons/icon-192.png', './icons/icon-512.png'];
+  './js/main.js?v=17', './js/music.js?v=17', './js/shaders.js?v=17', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));

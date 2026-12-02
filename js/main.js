@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=16';
-import * as SH from './shaders.js?v=16';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=17';
+import * as SH from './shaders.js?v=17';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -154,11 +154,11 @@ diveEye.setColorAt(0, new THREE.Color(0.37, 0, 0));
 scene.add(diveEye);
 const pupilMat = new THREE.ShaderMaterial({
   transparent: true, depthTest: false, depthWrite: false,
-  uniforms: { uDisk: { value: 0 }, uHole: { value: 9 }, uHue: { value: 0 }, uTime: { value: 0 }, uSeed: { value: 0.37 } },
+  uniforms: { uDisk: { value: 0 }, uHole: { value: 9 }, uHue: { value: 0 }, uTime: { value: 0 }, uSeed: { value: 0.37 }, uFade: { value: 1 } },
   vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `
     precision highp float;
-    uniform float uDisk, uHole, uHue, uTime, uSeed; varying vec2 vUv;
+    uniform float uDisk, uHole, uHue, uTime, uSeed, uFade; varying vec2 vUv;
     vec3 pal(float t){ return 0.5 + 0.5*cos(6.2831853*(t + vec3(0.0, 0.33, 0.67))); }
     float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
     float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -182,7 +182,7 @@ const pupilMat = new THREE.ShaderMaterial({
         if(r > uHole + ring) o = vec4(0.0, 0.0, 0.0, 1.0);
         else if(r > uHole){ float k = (r - uHole)/ring; o = vec4(iris(k, a, 0.0)*(1.0 - k*0.8), smoothstep(0.0, 0.6, k)); }
       }
-      gl_FragColor = o;
+      gl_FragColor = vec4(o.rgb, o.a*uFade);
     }`,
 });
 const pupil = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6), pupilMat);
@@ -337,7 +337,7 @@ function enterPortal() {
   collapseInto(portal.userData.next);
 }
 // The world caves in on itself (1.6 s), the new one is born out of the wreckage (2.2 s)
-const COLLAPSE_IN = 1.6, COLLAPSE_OUT = 2.2;
+const COLLAPSE_IN = 2.0, COLLAPSE_OUT = 2.6;
 function collapseInto(next, onSwitch) {
   if (state.tr.phase === 'in') return;
   if (state.dive && state.dive.phase !== 'approach') return;   // already inside the eye
@@ -354,8 +354,8 @@ function updateCollapse(dt) {
     if (tr.c >= 1) {
       tr.c = 1; tr.phase = 'out';
       if (tr.onSwitch) tr.onSwitch(); else applyChapter(tr.next);
-      state.flash = 0.7; state.waveAge = 0; headWorld(head); U.uWaveOrigin.value.copy(head);
-      for (const b of birds) b.v.add(tmp.randomDirection().multiplyScalar(12));
+      state.flash = 0.15; state.waveAge = 0; headWorld(head); U.uWaveOrigin.value.copy(head);
+      for (const b of birds) b.v.add(tmp.randomDirection().multiplyScalar(5));
       for (const e of eyeData) e.blink = 1;
     }
   } else if (tr.phase === 'out') {
@@ -363,7 +363,7 @@ function updateCollapse(dt) {
     if (tr.c <= 0) { tr.c = 0; tr.phase = 'none'; }
   }
   const c = tr.c;
-  U.uCollapse.value = tr.phase === 'in' ? c * c : c * c * c;   // accelerate in, unwind out
+  U.uCollapse.value = c * c * (3 - 2 * c);   // ease in and out both ways, no snap
   U.uCollapseKind.value = tr.kind;
 }
 function finishJourney() {
@@ -725,7 +725,7 @@ function startDive(next) {
   pupilMat.uniforms.uSeed.value = seed;
   diveEye.visible = true; music.realityBeat('swell');
 }
-function cancelDive() { if (!state.dive) return; state.dive = null; diveEye.visible = false; pupil.visible = false; pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 9; }
+function cancelDive() { if (!state.dive) return; state.dive = null; diveEye.visible = false; pupil.visible = false; pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 9; pupilMat.uniforms.uFade.value = 1; state.timeTarget = 1; }
 const diveQ = new THREE.Quaternion(), divePos = new THREE.Vector3();
 function updateDive(dt) {
   const d = state.dive; if (!d) return;
@@ -736,7 +736,7 @@ function updateDive(dt) {
     if (d.z === undefined) d.z = head.z - d.ahead;
     const [px, py] = pathXY(d.z), [hx, hy] = pathXY(head.z);
     divePos.set(px + (head.x - hx), py + (head.y - hy), d.z);
-    d.size = Math.min(8, d.size + dt * 3);
+    d.grow = Math.min(1, (d.grow || 0) + dt / 2.4); d.size = 8 * d.grow * d.grow * (3 - 2 * d.grow);   // rises smoothly
     lookAtM.lookAt(head, divePos, UP); diveQ.setFromRotationMatrix(lookAtM);
     diveEye.setMatrixAt(0, m4.compose(divePos, diveQ, s3.set(d.size, d.size, d.size)));
     diveEye.instanceMatrix.needsUpdate = true;
@@ -744,21 +744,24 @@ function updateDive(dt) {
       // pupil (radius 0.18 at depth 0.72 of the eye) as a fraction of the view's half-height right now
       const dist = Math.max(0.3, head.distanceTo(divePos) - d.size * 0.72);
       d.start = THREE.MathUtils.clamp(Math.tan(Math.atan(d.size * 0.18 / dist)) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), 0.15, 0.9);
-      d.phase = 'enter'; d.t = 0; pupil.visible = true; music.collapseSound(0.7); state.timeTarget = 0.5;
+      d.phase = 'enter'; d.t = 0; pupil.visible = true; pupilMat.uniforms.uFade.value = 0; music.collapseSound(1.1);
     }
   } else if (d.phase === 'enter') {
-    const k = Math.min(1, d.t / 0.55);
-    pupilMat.uniforms.uDisk.value = d.start + k * k * (2.7 - d.start);
+    const k = Math.min(1, d.t / 1.1), e = k * k * (3 - 2 * k);           // ease in and out
+    pupilMat.uniforms.uFade.value = Math.min(1, d.t / 0.3);                // blend over the real eye
+    pupilMat.uniforms.uDisk.value = d.start + e * (2.7 - d.start);
+    state.timeTarget = 1 - 0.6 * e;
     if (k >= 1) {
       diveEye.visible = false; d.phase = 'dark'; d.t = 0;
-      applyChapter(d.next); state.timeTarget = 1;
+      applyChapter(d.next); state.timeTarget = 1; pupilMat.uniforms.uFade.value = 1;
       pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 0; pupilMat.uniforms.uSeed.value = Math.random();
     }
   } else if (d.phase === 'dark') {
-    if (d.t > 0.35) { d.phase = 'open'; d.t = 0; for (const e of eyeData) e.blink = 1; }
+    if (d.t > 0.6) { d.phase = 'open'; d.t = 0; for (const e of eyeData) e.blink = 1; }
   } else if (d.phase === 'open') {
-    const k = Math.min(1, d.t / 1.4);
-    pupilMat.uniforms.uHole.value = k * k * 2.8;
+    const k = Math.min(1, d.t / 2.2), e = 1 - Math.pow(1 - k, 3);   // opens fast, then slows like a real pupil
+    pupilMat.uniforms.uHole.value = e * 2.8;
+    pupilMat.uniforms.uFade.value = 1 - Math.max(0, (k - 0.75) / 0.25);
     if (k >= 1) cancelDive();
   }
 }
@@ -781,7 +784,8 @@ function updateEyes(dt, kick) {
     lookAtM.lookAt(gaze.copy(head).add(e.look), e.pos, UP);
     qT.setFromRotationMatrix(lookAtM);
     e.q.slerp(qT, Math.min(1, dt * 16));
-    const sz = e.size * (1 + 0.04 * kick) * (1 + 0.8 * U.uCollapse.value);
+    const melt = 1 - THREE.MathUtils.smoothstep(U.uCollapse.value, 0.6, 0.93);   // eyes dissolve into the light at the swap, so they never pop
+    const sz = e.size * (1 + 0.04 * kick) * (1 + 0.5 * U.uCollapse.value) * melt + 0.0001;
     eyes.setMatrixAt(i, m4.compose(e.pos, e.q, s3.set(sz, sz, sz)));
     eyes.setColorAt(i, eyeCol.setRGB(e.seed, Math.sin(Math.min(1, e.blink) * Math.PI), 0));
   });

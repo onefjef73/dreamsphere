@@ -645,6 +645,7 @@ export const worldFrag = /* glsl */`
   void main(){
     vec3 ro = cameraPosition;
     vec3 rd = normalize(vWorld - cameraPosition);
+    vec3 rdView = rd;                          // the true view direction, before any kaleidoscope
     if(uFold > 0){
       vec3 f = uKAxis, r = normalize(cross(f, vec3(0.0, 1.0, 0.0))), u = cross(r, f);
       vec2 q = vec2(dot(rd, r), dot(rd, u));
@@ -657,6 +658,15 @@ export const worldFrag = /* glsl */`
     else { col = fractalWorld(ro, rd); expo = 1.3; }
     float c = uCollapse;
     col = mix(col, lin(dpal(dot(col, vec3(0.33))*2.0 + uTime*0.2 + c*3.0))*1.8, c*c*0.6);
+    // the bridge between worlds: at the peak everything melts into the same flowing field of light,
+    // so the swap from one world to the next happens where both look identical
+    float bridge = smoothstep(0.72, 0.97, c);
+    if(bridge > 0.0){
+      vec2 sp = vec2(atan(rdView.x, -rdView.z), rdView.y);   // independent of each world's kaleidoscope
+      float flow = sin(sp.x*3.0 + uTime*0.8) + sin(sp.y*4.0 - uTime*0.6) + sin((sp.x + sp.y)*2.0 + uTime*0.5);
+      vec3 field = lin(rainbow(uHue + flow*0.12 + uTime*0.05)*0.85 + 0.1)*1.4;   // world-independent palette: no jump at the swap
+      col = mix(col, field, bridge);
+    }
     vec3 ci = clamp(col, 0.0, 1.0);
     col = mix(col, (vec3(1.0) - ci.gbr)*1.1, uInvert);
     col = aces(col*expo*uIntensity);
