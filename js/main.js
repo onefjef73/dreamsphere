@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=14';
-import * as SH from './shaders.js?v=14';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=15';
+import * as SH from './shaders.js?v=15';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -51,7 +51,8 @@ function makeChapter(fam, energy) {
     world: fam.w, sky: Math.floor(Math.random() * SKIES), energy,
     speed: fam.speed * (0.55 + energy * 0.75), dur: Math.round(rand(55, 80)),
     fold: Math.random() < 0.3 ? pick([3, 5, 6, 8]) : 0, melt: Math.random() < 0.2 ? 1 : 0,
-    eyes: fam.w === 4 ? 1 : (Math.random() < 0.25 ? rand(0.4, 0.8) : rand(0, 0.2)),
+    eyes: fam.w === 4 ? 1 : (Math.random() < 0.25 ? rand(0.4, 0.8) : rand(0, 0.2)),            // "Lots"
+    eyesSome: fam.w === 4 ? 0.5 : (Math.random() < 0.15 ? rand(0.08, 0.2) : 0),                 // "Some" (default)
     style: styleFor(energy), root: 44 + Math.floor(Math.random() * 12), scale: pick(SCALE_NAMES),
   };
 }
@@ -91,7 +92,7 @@ const state = {
   boost: 0, boostHeld: false, hue: 0, hueVel: 0, flow: 0, energy: 0.3, intensity: 1, timeScale: 1, timeTarget: 1,
   fold: 0, melt: 0, meltTarget: 0, meltBase: 0, invert: 0, invertTarget: 0, flash: 0, waveAge: 99, eyes: 0.1, eyesBase: 0.1,
   vel: new THREE.Vector3(), started: false, sinceAutoPortal: 0, passthrough: false,
-  nextEvent: 15, skyMix: 0, skyFading: false, timers: [], bend: 0, bendBoost: 0, boostSmooth: 0, swellRide: 0, beatsDone: new Set(),
+  nextEvent: 15, eyeMode: 'some', eyesHidden: false, skyMix: 0, skyFading: false, timers: [], bend: 0, bendBoost: 0, boostSmooth: 0, swellRide: 0, beatsDone: new Set(),
   tr: { phase: 'none', c: 0, kind: 0, next: 0 },
 };
 const dna = new THREE.Vector4(), dnaTarget = new THREE.Vector4();
@@ -246,7 +247,7 @@ function applyChapter(idx) {
   U.uW.value = ch.world; U.uSky.value = ch.sky; state.skyMix = 0; state.skyFading = false;
   const sp = SPACE[ch.world]; U.uScale.value = sp.scale; U.uFar.value = sp.far; U.uFog.value = sp.fog; state.corridorTarget = sp.corridor; U.uChamber.value = sp.chamber;
   dna.set(rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)); dnaTarget.copy(dna);
-  state.fold = ch.fold; state.meltBase = state.meltTarget = ch.melt; state.eyesBase = state.eyes = ch.eyes;
+  state.fold = ch.fold; state.meltBase = state.meltTarget = ch.melt; state.eyesBase = state.eyes = eyeLevel(ch);
   state.invertTarget = 0; state.timeTarget = 1; music.slow(false); state.bend = 0; state.bendBoost = 0; state.boostSmooth = 0; state.swellRide = 0; state.rideSpeed = 0; state.beatsDone = new Set(); U.uSwell.value.set(0, 0);
   for (const e of eyeData) e.alive = false;
   music.setChapter(ch); music.setMelt(state.meltTarget);
@@ -383,7 +384,10 @@ const HAPPENINGS = {
   fold: () => { state.fold = pick(FOLDS.filter(f => f !== state.fold)); state.flash = Math.max(state.flash, 0.25); },
   melt: () => { state.meltTarget = 1; music.setMelt(1); later(rand(8, 14), () => { state.meltTarget = state.meltBase; music.setMelt(state.meltBase); }); },
   invert: () => { state.invertTarget = 1; music.invertSound(); later(rand(6, 10), () => { state.invertTarget = 0; }); },
-  eyeStorm: () => { state.eyes = 1; for (const e of eyeData) e.alive = false; later(rand(12, 18), () => { state.eyes = state.eyesBase; }); },
+  eyeStorm: () => {
+    if (state.eyeMode === 'off' || (state.eyeMode === 'some' && (state.eyesBase === 0 || Math.random() < 0.6))) { HAPPENINGS.hueSpin(); return; }
+    state.eyes = state.eyeMode === 'lots' ? 1 : 0.6; for (const e of eyeData) e.alive = false; later(rand(12, 18), () => { state.eyes = state.eyesBase; });
+  },
   hueSpin: () => { state.hueVel += rand(0.8, 1.6); },
   ripple: () => { headWorld(head); headForward(tmp); shockwave(tmp2.copy(head).addScaledVector(tmp, rand(25, 40))); },
   slowmo: () => { state.timeTarget = 0.25; music.slow(true); later(rand(6, 9), () => { state.timeTarget = 1; music.slow(false); }); },
@@ -391,6 +395,9 @@ const HAPPENINGS = {
 };
 const HAPPENING_NAMES = Object.keys(HAPPENINGS);
 let lastHappening = '';
+// Eyes: Off / Some / Lots on the start screen, plus a quick hide/show toggle while flying
+function eyeLevel(ch) { return state.eyeMode === 'off' ? 0 : state.eyeMode === 'lots' ? ch.eyes : (ch.eyesSome ?? ch.eyes * 0.3); }
+function toggleEyes() { state.eyesHidden = !state.eyesHidden; state.flash = Math.max(state.flash, 0.15); }
 function happen() {
   const name = pick(HAPPENING_NAMES.filter(n => n !== lastHappening));
   lastHappening = name; HAPPENINGS[name]();
@@ -435,8 +442,8 @@ function processInputSources(sources) {
     const key = src.handedness + (src.hand ? '-hand' : ''), prev = prevButtons.get(key) || [];
     const pressed = i => gp.buttons[i] && gp.buttons[i].pressed && !prev[i];
     const buzz = () => { try { const h = gp.hapticActuators && gp.hapticActuators[0]; if (h && h.pulse) { const p = h.pulse(0.7, 70); if (p && p.catch) p.catch(() => {}); } } catch (e) {} };
-    if ([4, 5].some(pressed)) buzz();
-    if (src.handedness === 'right') { if (pressed(4)) mutate(); if (pressed(5)) cycleFold(); }
+    if ([4, 5].some(pressed) || (src.handedness === 'right' && !src.hand && pressed(3))) buzz();
+    if (src.handedness === 'right') { if (pressed(4)) mutate(); if (pressed(5)) cycleFold(); if (!src.hand && pressed(3)) toggleEyes(); }
     if (src.handedness === 'left') { if (pressed(4)) openPortal(); if (pressed(5)) toggleMelt(); }
     prevButtons.set(key, Array.from(gp.buttons, b => b.pressed));
   }
@@ -472,6 +479,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyA' && state.mode === 'journey') mutate();
   if (e.code === 'KeyF') music.summonSound();
   if (e.code === 'KeyM') music.toggle();
+  if (e.code === 'KeyI') toggleEyes();
 });
 addEventListener('keyup', e => keys.delete(e.code));
 addEventListener('resize', () => {
@@ -494,6 +502,7 @@ const radio = name => document.querySelector(`input[name="${name}"]:checked`).va
 function readOptions() {
   state.mode = radio('mode'); state.speedSetting = parseFloat(radio('speed'));
   state.comfort = radio('comfort') === 'on'; state.quality = radio('quality');
+  state.eyeMode = radio('eyes'); state.eyesHidden = false;
   perf.level = 0; perf.lockUp = false; perf.bounces = 0; perf.upAt = -99; applyPerf();
 }
 
@@ -661,7 +670,8 @@ function spawnEye(e) {
 }
 const eyeCol = new THREE.Color(), lookAtM = new THREE.Matrix4(), qT = new THREE.Quaternion(), gaze = new THREE.Vector3();
 function updateEyes(dt, kick) {
-  const count = Math.round((CHAPTERS[state.chapter].reality ? THREE.MathUtils.smoothstep(state.bend, 0.6, 0.95) * 0.6 : state.eyes) * EYES);
+  const beachEyes = state.eyeMode === 'off' ? 0 : state.eyeMode === 'lots' ? 0.6 : 0.2;
+  const count = state.eyesHidden ? 0 : Math.round((CHAPTERS[state.chapter].reality ? THREE.MathUtils.smoothstep(state.bend, 0.6, 0.95) * beachEyes : state.eyes) * EYES);
   eyeData.forEach((e, i) => {
     if (i >= count) { m4.makeScale(0.0001, 0.0001, 0.0001); eyes.setMatrixAt(i, m4); return; }
     const gone = state.mode === 'journey' ? e.pos.z > head.z + 6 : e.pos.distanceTo(head) > 36;
@@ -799,4 +809,4 @@ function frame() {
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
