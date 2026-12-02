@@ -1,4 +1,4 @@
-// Dreamsphere generative music, v3.
+// Dreamsphere generative music, v4 (mastered: sub bass, hall reverb, glue, exciter, limiter).
 // Each world gets a STYLE (ambient, drone, gamelan, dub, tribal, glitch, psy,
 // acid). Inside a style, a new section is rolled every 4–8 bars: tempo nudge,
 // time signature (4/4, 7/8, 6/8, 5/8), drum patterns, bass type, lead and
@@ -44,10 +44,33 @@ export class Music {
   // ------------------------------------------------------------------ setup
   init() {
     const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -18; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.25;
+    // Master chain: everything meets at `comp` (the mix bus), then a mastering
+    // chain: rumble filter, mud cut, low shelf, presence, air shelf, glue
+    // compressor, soft saturation, limiter. Levels stay consistent across styles.
+    const comp = ctx.createGain();
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 28; hp.Q.value = 0.7;
+    const mud = ctx.createBiquadFilter(); mud.type = 'peaking'; mud.frequency.value = 300; mud.Q.value = 0.9; mud.gain.value = -3.5;
+    const lows = ctx.createBiquadFilter(); lows.type = 'lowshelf'; lows.frequency.value = 75; lows.gain.value = 2.5;
+    const pres = ctx.createBiquadFilter(); pres.type = 'peaking'; pres.frequency.value = 2800; pres.Q.value = 0.8; pres.gain.value = 2.5;
+    const air = ctx.createBiquadFilter(); air.type = 'highshelf'; air.frequency.value = 6500; air.gain.value = 6;
+    const glue = ctx.createDynamicsCompressor();
+    glue.threshold.value = -18; glue.knee.value = 10; glue.ratio.value = 2; glue.attack.value = 0.02; glue.release.value = 0.16;
+    const makeup = this.makeup = ctx.createGain(); makeup.gain.value = 1.3;
+    const sat = ctx.createWaveShaper(), sc = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) { const x = i / 1023.5 - 1; sc[i] = Math.tanh(x * 1.3) / Math.tanh(1.3); }
+    sat.curve = sc; sat.oversample = '2x';
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.08;
     this.out = ctx.createGain(); this.out.gain.value = 0;
-    comp.connect(this.out).connect(ctx.destination);
+    comp.connect(hp).connect(mud).connect(lows).connect(pres).connect(air).connect(glue).connect(makeup).connect(sat).connect(lim).connect(this.out).connect(ctx.destination);
+    // exciter: harmonics generated from the upper mids add air and sparkle
+    const exHp = ctx.createBiquadFilter(); exHp.type = 'highpass'; exHp.frequency.value = 2200;
+    const exSat = ctx.createWaveShaper(), ec = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; ec[i] = Math.tanh(x * 6); }
+    exSat.curve = ec; exSat.oversample = '2x';
+    const exHp2 = ctx.createBiquadFilter(); exHp2.type = 'highpass'; exHp2.frequency.value = 5000;
+    const exG = ctx.createGain(); exG.gain.value = 0.16;
+    air.connect(exHp).connect(exSat).connect(exHp2).connect(exG).connect(glue);
     const wDelay = ctx.createDelay(0.1); wDelay.delayTime.value = 0.015;
     const wl = ctx.createOscillator(); wl.frequency.value = 0.37;
     this.wDepth = ctx.createGain(); this.wDepth.gain.value = 0.0005;
@@ -60,10 +83,10 @@ export class Music {
     for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; curve[i] = Math.round(x * 5) / 5; }
     crush.curve = curve; this.gbus = ctx.createGain(); this.gbus.gain.value = 0.8; this.gbus.connect(crush).connect(this.bus);
     // reverb
-    const len = ctx.sampleRate * 6, ir = ctx.createBuffer(2, len, ctx.sampleRate);
-    for (let c = 0; c < 2; c++) { const ch = ir.getChannelData(c); for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
-    const conv = ctx.createConvolver(); conv.buffer = ir;
-    this.rev = ctx.createGain(); this.rev.gain.value = 0.5; this.rev.connect(conv).connect(comp);
+    const conv = ctx.createConvolver(); conv.buffer = this.makeHall(ctx, 3.2);
+    const rvHp = ctx.createBiquadFilter(); rvHp.type = 'highpass'; rvHp.frequency.value = 220;   // keep the low end dry and tight
+    const rvLp = ctx.createBiquadFilter(); rvLp.type = 'lowpass'; rvLp.frequency.value = 9000;
+    this.rev = ctx.createGain(); this.rev.gain.value = 0.55; this.rev.connect(rvHp).connect(rvLp).connect(conv).connect(comp);
     // wandering delay
     const delay = this.delay = ctx.createDelay(2); delay.delayTime.value = this.sd * 3;
     const fb = ctx.createGain(); fb.gain.value = 0.5;
@@ -71,7 +94,8 @@ export class Music {
     const dpan = ctx.createStereoPanner();
     const pl = ctx.createOscillator(), pg = ctx.createGain(); pl.frequency.value = 0.21; pg.gain.value = 0.85;
     pl.connect(pg).connect(dpan.pan); pl.start();
-    delay.connect(fb).connect(dlp).connect(delay); dlp.connect(dpan).connect(comp); dlp.connect(this.rev);
+    const dHp = ctx.createBiquadFilter(); dHp.type = 'highpass'; dHp.frequency.value = 280;
+    delay.connect(fb).connect(dlp).connect(delay); dlp.connect(dHp).connect(dpan).connect(comp); dHp.connect(this.rev);
     this.dsend = ctx.createGain(); this.dsend.gain.value = 0.4; this.dsend.connect(delay);
     const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), nd = nb.getChannelData(0);
     for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
@@ -80,14 +104,30 @@ export class Music {
     this.padF = ctx.createBiquadFilter(); this.padF.type = 'lowpass'; this.padF.frequency.value = 800; this.padF.Q.value = 3;
     const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.043; lg.gain.value = 400;
     lfo.connect(lg).connect(this.padF.frequency); lfo.start();
+    // the kick ducks the pad and the sub, so the low end breathes with the beat
+    this.duck = ctx.createGain(); this.duck.connect(this.bus);
     this.padG = ctx.createGain(); this.padG.gain.value = 0.4;
-    this.padF.connect(this.padG); this.padG.connect(this.bus); this.padG.connect(this.rev);
+    const padHp = ctx.createBiquadFilter(); padHp.type = 'highpass'; padHp.frequency.value = 150; padHp.Q.value = 0.6;
+    this.padF.connect(padHp).connect(this.padG); this.padG.connect(this.duck); this.padG.connect(this.rev);
     this.pad = [];
-    for (let i = 0; i < 4; i++) for (const [type, det] of [['sawtooth', -9], ['sine', 7]]) {
+    for (let i = 0; i < 4; i++) for (const [type, det, pan] of [['sawtooth', -9, -0.7], ['sawtooth', 9, 0.7], ['sine', 4, 0]]) {
       const o = ctx.createOscillator(); o.type = type; o.detune.value = det;
-      const g = ctx.createGain(); g.gain.value = (type === 'sawtooth' ? 0.022 : 0.06) / (1 + i * 0.3);
-      o.connect(g).connect(this.padF); o.start(); this.pad.push({ o, i });
+      const g = ctx.createGain(); g.gain.value = (type === 'sawtooth' ? 0.016 : 0.06) / (1 + i * 0.3);
+      const p = ctx.createStereoPanner(); p.pan.value = pan * (0.6 + 0.4 * (i % 2));
+      o.connect(g).connect(p).connect(this.padF); o.start(); this.pad.push({ o, i });
     }
+    // sub bass: a sine an octave below the chord, warmed with harmonics so it
+    // is felt on headphones and still heard on the headset's small speakers
+    const so = ctx.createOscillator(); so.frequency.value = 55;
+    const so2 = ctx.createOscillator(); so2.type = 'triangle'; so2.frequency.value = 110;
+    const s2g = ctx.createGain(); s2g.gain.value = 0.18;
+    const subSh = ctx.createWaveShaper(), sv = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; sv[i] = Math.tanh(x * 2.4); }
+    subSh.curve = sv; subSh.oversample = '2x';
+    const subLp = ctx.createBiquadFilter(); subLp.type = 'lowpass'; subLp.frequency.value = 260; subLp.Q.value = 0.5;
+    this.subG = ctx.createGain(); this.subG.gain.value = 0;
+    so.connect(subSh); so2.connect(s2g).connect(subSh); subSh.connect(subLp).connect(this.subG).connect(this.duck);
+    so.start(); so2.start(); this.subO = [so, so2];
     // persistent acid voice
     const ao = ctx.createOscillator(); ao.type = 'sawtooth';
     const af = ctx.createBiquadFilter(); af.type = 'lowpass'; af.Q.value = 14; af.frequency.value = 300;
@@ -114,6 +154,28 @@ export class Music {
 
     this.setPad(0, true);
     this.next = ctx.currentTime + 0.1;
+  }
+  // stereo hall: early reflections, then a decorrelated tail that darkens as it decays
+  makeHall(ctx, secs) {
+    const sr = ctx.sampleRate, len = Math.floor(sr * secs), ir = ctx.createBuffer(2, len, sr), pre = Math.floor(sr * 0.022);
+    for (let c = 0; c < 2; c++) {
+      const ch = ir.getChannelData(c); let lp = 0;
+      for (let k = 0; k < 14; k++) { const at = pre + Math.floor(sr * (0.004 + Math.random() * 0.07)); ch[at] += (Math.random() < 0.5 ? -1 : 1) * 0.5 * Math.pow(0.88, k); }
+      for (let i = pre; i < len; i++) {
+        const x = (i - pre) / sr, env = Math.exp(-6.9 * x / (secs * 0.85)) * Math.min(1, x / 0.03);
+        const cut = 0.55 - 0.45 * Math.min(1, x / secs);          // one-pole low-pass that closes over time
+        lp += cut * ((Math.random() * 2 - 1) - lp);
+        ch[i] += lp * env * 0.6;
+      }
+    }
+    return ir;
+  }
+  setSub(midi, level) {
+    if (!this.ctx) return;
+    let m = midi; while (m > 40) m -= 12; while (m < 28) m += 12;        // keep it in 41–82 Hz
+    const t = this.ctx.currentTime, f = mtof(m);
+    this.subO[0].frequency.setTargetAtTime(f, t, 0.04); this.subO[1].frequency.setTargetAtTime(f * 2, t, 0.04);
+    this.subG.gain.setTargetAtTime(level, t, 0.15);
   }
   start() { if (!this.ctx) this.init(); this.ctx.resume(); this.out.gain.setTargetAtTime(0.9, this.ctx.currentTime, 1.0); this.on = true; }
   stop() { if (this.ctx) this.out.gain.setTargetAtTime(0, this.ctx.currentTime, 0.3); this.on = false; }
@@ -215,6 +277,13 @@ export class Music {
     const s = this.section, e = this.energy, L = s.barLen;
     const cd = s.prog[Math.floor(this.sectionBar / 2) % 4];
     if (i === 0 && this.sectionBar % 2 === 0) this.setPad(cd);
+    if (i === 0) {
+      const b = this.style === 'reality' ? this.bend : 0;
+      const lvl = this.style === 'reality' ? 0.02 + 0.05 * Math.min(1, b * 1.4)
+        : s.kind === 'break' ? 0.05
+        : { none: 0.09, sub: 0.04, drone: 0.05, dubline: 0.04, roll: 0.03, acid: 0.03, wobble: 0.035 }[s.bass] ?? 0.05;
+      this.setSub(this.deg(cd) - 24, lvl * (STYLES[this.style].kit || this.style === 'reality' ? 1 : 0.45));
+    }
 
     if (this.style === 'reality') { this.playReality(i, t, gs, cd); this.paintNotes(i, t, cd); return; }
 
@@ -226,7 +295,7 @@ export class Music {
       if (s.bass === 'roll' && i % 4 !== 0) this.bassPluck(t, root);
       if (s.bass === 'acid') { const a = s.acid[i % 16]; if (a.on) this.acidNote(t, this.deg(cd + a.d) - 24 + 12 * a.oct, a.slide, a.acc); }
       if (s.bass === 'wobble' && i % 8 === 0) this.wobble(t, root, this.sd * Math.min(8, L - i), s.wobRate * this.bpm / 120);
-      if (s.bass === 'drone' && i === 0 && this.sectionBar % 2 === 0) this.drone(t, root, this.sd * L * 2);
+      if (s.bass === 'drone' && i === 0 && this.sectionBar % 2 === 0) this.drone(t, root + 12, this.sd * L * 2);
       if (s.bass === 'sub' && i === 0) this.sub(t, root + 12, this.sd * L * 0.9);
       if (s.bass === 'dubline' && s.dubline[i]) this.sub(t, this.deg(cd + s.dubNotes[i]) - 12, this.sd * 3);
     }
@@ -338,7 +407,7 @@ export class Music {
     }
   }
   lead(voice, s, i, t, gs, cd, rate, volMul) {
-    const vol = (0.6 + 0.4 * this.energy) * volMul;
+    const vol = (0.6 + 0.4 * this.energy) * volMul * 2.2;   // melodies sit forward in the mix
     if (voice === 'shimmer') { if (Math.random() < 0.45) this.grain(t, this.deg(cd + Math.floor(this.r(7, 20))) + 12, 0.035 * vol); return; }
     if (voice === 'skank') { if (i % 4 === 2) this.stab(t, cd, 0.12 * vol); return; }
     if (voice === 'gamelan') {
@@ -382,8 +451,14 @@ export class Music {
   dest(glitchy) { return glitchy ? this.gbus : this.bus; }
   kick(t, vol = 1) {
     const c = this.ctx, o = c.createOscillator(), g = c.createGain();
-    o.frequency.setValueAtTime(170, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.11);
-    this.env(g, t, vol, 0.002, 0.32); o.connect(g).connect(this.bus); o.start(t); o.stop(t + 0.4);
+    o.frequency.setValueAtTime(190, t); o.frequency.exponentialRampToValueAtTime(55, t + 0.06); o.frequency.exponentialRampToValueAtTime(45, t + 0.3);
+    this.env(g, t, vol * 0.8, 0.001, 0.38); o.connect(g).connect(this.bus); o.start(t); o.stop(t + 0.45);
+    // a short click so the kick cuts through on small speakers
+    const f = c.createBiquadFilter(), cg = c.createGain(); f.type = 'highpass'; f.frequency.value = 2500;
+    this.env(cg, t, 0.22 * vol, 0.0005, 0.012); this.noiseSrc(t, 0.02).connect(f).connect(cg).connect(this.bus);
+    // duck the sub and pad under the kick
+    const d = this.duck.gain, depth = 1 - 0.7 * Math.min(1, vol);
+    d.cancelScheduledValues(t); d.setValueAtTime(1, t); d.linearRampToValueAtTime(depth, t + 0.008); d.setTargetAtTime(1, t + 0.03, 0.09);
     this.kicks.push(t);
   }
   tom(t, f, vol) {
@@ -446,7 +521,7 @@ export class Music {
     const c = this.ctx, o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
     o.type = 'sawtooth'; o.frequency.value = mtof(midi);
     f.type = 'lowpass'; f.Q.value = 7; f.frequency.setValueAtTime(400 + 2400 * this.energy, t); f.frequency.exponentialRampToValueAtTime(160, t + 0.09);
-    this.env(g, t, 0.3, 0.003, 0.11); o.connect(f).connect(g).connect(this.bus); o.start(t); o.stop(t + 0.16);
+    this.env(g, t, 0.17, 0.003, 0.11); o.connect(f).connect(g).connect(this.bus); o.start(t); o.stop(t + 0.16);
   }
   acidNote(t, midi, slide, acc) {
     const a = this.acid, f = mtof(midi), sd = this.sd;
@@ -456,7 +531,7 @@ export class Music {
     a.f.frequency.setValueAtTime(250 + (acc ? 3200 : 1400) * (0.4 + this.energy * 0.6), t);
     a.f.frequency.setTargetAtTime(220, t + 0.01, acc ? 0.12 : 0.06);
     a.g.gain.cancelScheduledValues(t);
-    a.g.gain.setTargetAtTime(acc ? 0.24 : 0.16, t, 0.004);
+    a.g.gain.setTargetAtTime(acc ? 0.15 : 0.1, t, 0.004);
     a.g.gain.setTargetAtTime(0, t + sd * (slide ? 0.98 : 0.7), 0.02);
   }
   wobble(t, midi, dur, rate) {
@@ -465,14 +540,14 @@ export class Music {
     f.type = 'lowpass'; f.Q.value = 9; f.frequency.value = 350;
     const l = c.createOscillator(), lg = c.createGain(); l.frequency.value = rate; lg.gain.value = 900;
     l.connect(lg).connect(f.frequency);
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.2, t + 0.02); g.gain.setValueAtTime(0.2, t + dur - 0.05); g.gain.linearRampToValueAtTime(0, t + dur);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.11, t + 0.02); g.gain.setValueAtTime(0.11, t + dur - 0.05); g.gain.linearRampToValueAtTime(0, t + dur);
     o1.connect(f); o2.connect(f); f.connect(g).connect(this.bus);
     for (const o of [o1, o2, l]) { o.start(t); o.stop(t + dur + 0.05); }
   }
   drone(t, midi, dur) {
     const c = this.ctx, o = c.createOscillator(), o2 = c.createOscillator(), g = c.createGain();
     o.frequency.value = mtof(midi); o2.type = 'triangle'; o2.frequency.value = mtof(midi + 7.02);
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.22, t + dur * 0.3); g.gain.linearRampToValueAtTime(0, t + dur);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.09, t + dur * 0.3); g.gain.linearRampToValueAtTime(0, t + dur);
     o.connect(g); o2.connect(g); g.connect(this.bus); g.connect(this.rev);
     for (const x of [o, o2]) { x.start(t); x.stop(t + dur + 0.05); }
   }
@@ -480,7 +555,7 @@ export class Music {
     const c = this.ctx, o = c.createOscillator(), g = c.createGain(), sh = c.createWaveShaper();
     const cv = new Float32Array(256); for (let i = 0; i < 256; i++) { const x = i / 127.5 - 1; cv[i] = Math.tanh(x * 2.2); } sh.curve = cv;
     o.frequency.setValueAtTime(mtof(midi) * 1.5, t); o.frequency.exponentialRampToValueAtTime(mtof(midi), t + 0.06);
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.4, t + 0.005); g.gain.setTargetAtTime(0, t + dur * 0.7, dur * 0.15);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.13, t + 0.005); g.gain.setTargetAtTime(0, t + dur * 0.7, dur * 0.15);
     o.connect(sh).connect(g).connect(this.bus); o.start(t); o.stop(t + dur + 0.4);
   }
   bell(t, midi, vol, ratio, pan) {
