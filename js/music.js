@@ -47,7 +47,7 @@ export class Music {
     // Master chain: everything meets at `comp` (the mix bus), then a mastering
     // chain: rumble filter, mud cut, low shelf, presence, air shelf, glue
     // compressor, soft saturation, limiter. Levels stay consistent across styles.
-    const comp = ctx.createGain();
+    const comp = this.mixIn = ctx.createGain();
     const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 28; hp.Q.value = 0.7;
     const mud = ctx.createBiquadFilter(); mud.type = 'peaking'; mud.frequency.value = 300; mud.Q.value = 0.9; mud.gain.value = -3.5;
     const lows = ctx.createBiquadFilter(); lows.type = 'lowshelf'; lows.frequency.value = 75; lows.gain.value = 2.5;
@@ -177,7 +177,7 @@ export class Music {
     this.subO[0].frequency.setTargetAtTime(f, t, 0.04); this.subO[1].frequency.setTargetAtTime(f * 2, t, 0.04);
     this.subG.gain.setTargetAtTime(level, t, 0.15);
   }
-  start() { if (!this.ctx) this.init(); this.ctx.resume(); this.out.gain.setTargetAtTime(0.9, this.ctx.currentTime, 1.0); this.on = true; }
+  start() { if (!this.ctx) this.init(); this.ctx.resume(); this.out.gain.setTargetAtTime(0.6, this.ctx.currentTime, 1.0); this.on = true; }
   stop() { if (this.ctx) this.out.gain.setTargetAtTime(0, this.ctx.currentTime, 0.3); this.on = false; }
   toggle() { this.on ? this.stop() : this.start(); }
   setChapter(ch) {
@@ -350,20 +350,20 @@ export class Music {
     const s = c.createBufferSource(), hf = c.createBiquadFilter(), g = c.createGain();
     s.buffer = this.noise; s.loop = true; hf.type = 'highpass'; hf.frequency.value = 3000;
     g.gain.setValueAtTime(0.0005, t); g.gain.exponentialRampToValueAtTime(0.35, t + dur); g.gain.linearRampToValueAtTime(0, t + dur + 0.02);
-    s.connect(hf).connect(g); g.connect(this.out); g.connect(this.rev); s.start(t); s.stop(t + dur + 0.05);
+    s.connect(hf).connect(g); g.connect(this.mixIn); g.connect(this.rev); s.start(t); s.stop(t + dur + 0.05);
     [1, 1.5, 2.01].forEach(m => {
       const o = c.createOscillator(), og = c.createGain(); o.type = 'sawtooth';
       o.frequency.setValueAtTime(mtof(this.root + 24) * m, t); o.frequency.exponentialRampToValueAtTime(30 * m, t + dur);
       og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(0.06, t + dur * 0.8); og.gain.linearRampToValueAtTime(0, t + dur);
-      o.connect(og); og.connect(this.out); og.connect(this.rev); o.start(t); o.stop(t + dur + 0.05);
+      o.connect(og); og.connect(this.mixIn); og.connect(this.rev); o.start(t); o.stop(t + dur + 0.05);
     });
     const te = t + dur;
     const boom = c.createOscillator(), bg = c.createGain();
     boom.frequency.setValueAtTime(90, te); boom.frequency.exponentialRampToValueAtTime(24, te + 2.2);
-    this.env(bg, te, 0.9, 0.005, 2.4); boom.connect(bg).connect(this.out); boom.start(te); boom.stop(te + 2.6);
+    this.env(bg, te, 0.55, 0.005, 2.4); boom.connect(bg).connect(this.mixIn); boom.start(te); boom.stop(te + 2.6);
     const cr = c.createBufferSource(), cf = c.createBiquadFilter(), cg = c.createGain();
     cr.buffer = this.noise; cf.type = 'highpass'; cf.frequency.value = 1500;
-    this.env(cg, te, 0.3, 0.002, 2.5); cr.connect(cf).connect(cg); cg.connect(this.out); cg.connect(this.rev); cr.start(te); cr.stop(te + 2);
+    this.env(cg, te, 0.3, 0.002, 2.5); cr.connect(cf).connect(cg); cg.connect(this.mixIn); cg.connect(this.rev); cr.start(te); cr.stop(te + 2);
     this.gong(te, 0.3);
   }
   drums(s, i, t, gs) {
@@ -713,7 +713,7 @@ export class Music {
     s.buffer = this.noise; s.loop = true; f.type = 'bandpass'; f.Q.value = 3;
     f.frequency.setValueAtTime(250, t); f.frequency.exponentialRampToValueAtTime(7000, t + 0.9);
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.3, t + 0.8); g.gain.linearRampToValueAtTime(0, t + 1.0);
-    s.connect(f).connect(g); g.connect(this.rev); g.connect(this.out); s.start(t); s.stop(t + 1.1);
+    s.connect(f).connect(g); g.connect(this.rev); g.connect(this.mixIn); s.start(t); s.stop(t + 1.1);
     const o = c.createOscillator(), og = c.createGain();
     o.frequency.setValueAtTime(70, t + 0.9); o.frequency.exponentialRampToValueAtTime(26, t + 2.6);
     this.env(og, t + 0.9, 0.8, 0.01, 1.8); o.connect(og).connect(this.bus); o.start(t + 0.9); o.stop(t + 2.8);
