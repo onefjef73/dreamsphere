@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=10';
-import * as SH from './shaders.js?v=10';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=11';
+import * as SH from './shaders.js?v=11';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -34,7 +34,7 @@ const SPACE = {
   7:  { scale: 1,   corridor: 2,   far: 260, fog: 0.005, amp: 2,   bob: 2,   lift: 24, chamber: 1 },  // soaring high over the canyon lands
   8:  { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 1,   lift: 0, chamber: 0 },   // living tunnel (a tunnel on purpose)
   9:  { scale: 3,   corridor: 6,   far: 180, fog: 0.01,  amp: 1.6, bob: 3,   lift: 0, chamber: 1.5 },   // huge staircases floating in open sky
-  10: { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 1,   lift: 0, chamber: 0 },   // the ocean
+  10: { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 0.4, lift: -2.2, chamber: 0 },   // the ocean
 };
 const PATH = { amp: 1, bob: 1, lift: 0 };
 const SKIES = 6;
@@ -58,7 +58,7 @@ function makeChapter(fam, energy) {
 function makeJourney() {
   let fams = shuffle(FAMILIES);
   while (fams.length < ARC.length) fams = fams.concat(shuffle(FAMILIES));
-  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 2.4, dur: 60, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian' };
+  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 6, dur: 40, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian' };
   return [reality, ...ARC.map((e, i) => makeChapter(fams[i], e))];
 }
 let CHAPTERS = makeJourney();
@@ -91,7 +91,7 @@ const state = {
   boost: 0, boostHeld: false, hue: 0, hueVel: 0, flow: 0, energy: 0.3, intensity: 1, timeScale: 1, timeTarget: 1,
   fold: 0, melt: 0, meltTarget: 0, meltBase: 0, invert: 0, invertTarget: 0, flash: 0, waveAge: 99, eyes: 0.1, eyesBase: 0.1,
   vel: new THREE.Vector3(), started: false, sinceAutoPortal: 0, passthrough: false,
-  nextEvent: 15, skyMix: 0, skyFading: false, timers: [], bend: 0, bendBoost: 0,
+  nextEvent: 15, skyMix: 0, skyFading: false, timers: [], bend: 0, bendBoost: 0, boostSmooth: 0, swellRide: 0, beatsDone: new Set(),
   tr: { phase: 'none', c: 0, kind: 0, next: 0 },
 };
 const dna = new THREE.Vector4(), dnaTarget = new THREE.Vector4();
@@ -105,7 +105,7 @@ const U = {
   uBubble: { value: 1.2 }, uFlash: { value: 0 }, uMelt: { value: 0 }, uCorridor: { value: 3.2 }, uPathOn: { value: 1 },
   uWaveAge: { value: 99 }, uWaveOrigin: { value: new THREE.Vector3(0, -999, 0) }, uDna: { value: dna },
   uW: { value: 0 }, uSky: { value: 1 }, uSky2: { value: 1 }, uSkyMix: { value: 0 }, uInvert: { value: 0 },
-  uFold: { value: 0 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uPathAmp: { value: 1 }, uPathBob: { value: 1 }, uPathLift: { value: 0 }, uChamber: { value: 0 }, uKAxis: { value: new THREE.Vector3(0, 0, -1) }, uSteps: { value: 64 }, uBend: { value: 0 }, uCollapse: { value: 0 }, uCollapseKind: { value: 0 }, uShadows: { value: 0 },
+  uFold: { value: 0 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uPathAmp: { value: 1 }, uPathBob: { value: 1 }, uPathLift: { value: 0 }, uChamber: { value: 0 }, uKAxis: { value: new THREE.Vector3(0, 0, -1) }, uSwell: { value: new THREE.Vector2(0, 0) }, uSteps: { value: 64 }, uBend: { value: 0 }, uCollapse: { value: 0 }, uCollapseKind: { value: 0 }, uShadows: { value: 0 },
 };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(40, 64, 32),
   new THREE.ShaderMaterial({ uniforms: U, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthWrite: false }));
@@ -247,7 +247,7 @@ function applyChapter(idx) {
   const sp = SPACE[ch.world]; U.uScale.value = sp.scale; U.uFar.value = sp.far; U.uFog.value = sp.fog; state.corridorTarget = sp.corridor; U.uChamber.value = sp.chamber;
   dna.set(rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)); dnaTarget.copy(dna);
   state.fold = ch.fold; state.meltBase = state.meltTarget = ch.melt; state.eyesBase = state.eyes = ch.eyes;
-  state.invertTarget = 0; state.timeTarget = 1; music.slow(false); state.bend = 0; state.bendBoost = 0;
+  state.invertTarget = 0; state.timeTarget = 1; music.slow(false); state.bend = 0; state.bendBoost = 0; state.boostSmooth = 0; state.swellRide = 0; state.rideSpeed = 0; state.beatsDone = new Set(); U.uSwell.value.set(0, 0);
   for (const e of eyeData) e.alive = false;
   music.setChapter(ch); music.setMelt(state.meltTarget);
 }
@@ -567,6 +567,38 @@ btnFlat.onclick = () => { readOptions(); begin(); };
 // =====================================================================
 // Movement
 // =====================================================================
+// The beach is a timeline (bend 0..1): skim the waves, a giant swell lifts you,
+// water columns erupt, the sky cracks open, then reality folds and collapses.
+function swellAt(b) {   // crest position relative to you and its height (must match seaH in shaders.js)
+  const k = THREE.MathUtils.clamp((b - 0.05) / 0.3, 0, 1);
+  const H = 11 * THREE.MathUtils.smoothstep(b, 0.02, 0.1) * (1 - THREE.MathUtils.smoothstep(b, 0.33, 0.4));
+  return [-220 + 330 * k, H];
+}
+const BEATS = [[0.04, 'swell'], [0.2, 'lift'], [0.27, 'columns'], [0.4, 'cracks']];
+function realityTick(dt) {
+  const ch = CHAPTERS[state.chapter];
+  state.boostSmooth += (state.bendBoost - state.boostSmooth) * Math.min(1, dt * 2);   // A skips ahead smoothly, never in a jump
+  const x = THREE.MathUtils.clamp((state.chTime - 2) / (ch.dur - 6) + state.boostSmooth, 0, 1);
+  state.bend = x;
+  const xs = THREE.MathUtils.clamp((state.chTime - 2) / (ch.dur - 6), 0, 1);   // the swell keeps its own clock so A never jerks you up or down
+  const [off, H] = swellAt(xs), crestZ = rig.position.z + off, dz = rig.position.z - crestZ, w = dz > 0 ? 45 : 70;
+  U.uSwell.value.set(crestZ, H);
+  const ride = H * (1 + 0.25 * Math.sin(rig.position.x * 0.02 + 1.3)) * Math.exp(-dz * dz / (w * w));
+  state.rideSpeed = dt > 0 ? Math.abs(ride - state.swellRide) / dt : 0;
+  state.swellRide = ride;
+  for (const [at, kind] of BEATS) { const v = kind === 'swell' || kind === 'lift' ? xs : x; if (v >= at && !state.beatsDone.has(kind)) {
+    state.beatsDone.add(kind);
+    if (v - at < 0.05) { music.realityBeat(kind); if (kind !== 'swell') rumble(kind === 'lift' ? 0.8 : 0.5, kind === 'lift' ? 400 : 250); }
+  } }
+  if (state.bend >= 1 && state.tr.phase === 'none') collapseInto(state.chapter + 1);
+}
+function rumble(strength, ms) {
+  if (!renderer.xr.isPresenting) return;
+  const session = renderer.xr.getSession(); if (!session) return;
+  for (const src of session.inputSources) {
+    try { const h = src.gamepad && src.gamepad.hapticActuators && src.gamepad.hapticActuators[0]; if (h && h.pulse) { const p = h.pulse(strength, ms); if (p && p.catch) p.catch(() => {}); } } catch (e) {}
+  }
+}
 function moveJourney(dt) {
   const ch = CHAPTERS[state.chapter];
   state.userSpeed = THREE.MathUtils.clamp(state.userSpeed - input.ly * dt * 0.8, 0.3, 2.5);
@@ -582,12 +614,7 @@ function moveJourney(dt) {
   rig.rotation.y = state.heading + state.yawOffset;
   state.hue = (state.hue + input.ry * dt * 0.1 + 1) % 1;
   state.chTime += dt;
-  if (ch.reality) {
-    const x = THREE.MathUtils.clamp((state.chTime - 3) / (ch.dur - 8) + state.bendBoost, 0, 1);
-    state.bend = Math.pow(x, 1.25);
-    if (state.bend >= 1 && state.tr.phase === 'none') collapseInto(state.chapter + 1);
-    return;
-  }
+  if (ch.reality) { realityTick(dt); rig.position.y += state.swellRide; return; }
   if (state.chTime > ch.dur - 8 && !portal.userData.active) openPortalAhead();
   // safety net: never get stuck in a chapter
   if (state.chTime > ch.dur + 10 && state.tr.phase === 'none') { if (state.chapter >= CHAPTERS.length - 1) finishJourney(); else collapseInto(state.chapter + 1); }
@@ -604,6 +631,7 @@ function movePilot(dt) {
   if (state.boost > 0.05 && dir.lengthSq() < 0.01) target.copy(tmp2).multiplyScalar(maxSpeed * state.boost);
   state.vel.lerp(target, Math.min(1, dt * 2.5));
   rig.position.addScaledVector(state.vel, dt);
+  if (CHAPTERS[state.chapter].reality) { const before = state.swellRide; realityTick(dt); rig.position.y += state.swellRide - before; }
   state.curSpeed = state.vel.length();
   rig.rotation.y = state.yawOffset;
   state.chTime += dt; state.sinceAutoPortal += dt;
@@ -762,7 +790,7 @@ function frame() {
   if (state.started) { updateEyes(dt, kick); updateFlock(dt * state.timeScale, now, kick, summonLocal); updatePortal(dt); }
 
   sky.position.copy(head);
-  vignetteMat.uniforms.uAmt.value = renderer.xr.isPresenting && state.comfort ? THREE.MathUtils.clamp((state.curSpeed - 2.5) / 9, 0, 0.75) : 0;
+  vignetteMat.uniforms.uAmt.value = renderer.xr.isPresenting && state.comfort ? THREE.MathUtils.clamp((state.curSpeed + (CHAPTERS[state.chapter].reality ? state.rideSpeed * 1.5 : 0) - 2.5) / 9, 0, 0.75) : 0;
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');

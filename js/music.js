@@ -608,6 +608,21 @@ export class Music {
   }
   kaleidoSound(n) { if (!this.ctx) return; const t = this.now(); for (let k = 0; k < Math.max(3, n); k++) this.bell(t + k * 0.05, this.deg(k * 2) + 12, 0.05, 2.0); }
   meltSound(on) { if (!this.ctx) return; this.glass(this.now(), this.root + (on ? 24 : 0), this.root + (on ? 0 : 24), 1.2, 0.12); this.setMelt(on ? 1 : 0); }
+  // the beach's big moments
+  realityBeat(kind) {
+    if (!this.ctx) return; const t = this.now();
+    if (kind === 'swell') { this.riser(t, 5.5); this.drone(t, this.root - 24, 7); }
+    if (kind === 'lift') { this.sub(t, this.root - 24, 2.5); this.gong(t, 0.3); this.choir(t + 0.1, this.deg(0), 4, 'o', 'a', 0.1); }
+    if (kind === 'columns') {
+      this.gong(t, 0.35);
+      for (let k = 0; k < 6; k++) this.reverseSwell(t + k * 0.45, 0.6, this.deg(k * 2) + 12);
+      this.choir(t + 0.3, this.deg(4), 5, 'a', 'i', 0.1);
+    }
+    if (kind === 'cracks') {
+      for (let k = 0; k < 7; k++) this.metal(t + k * 0.13 + Math.random() * 0.05, this.deg(Math.floor(this.r(5, 16))) + 12, 1.2, 0.05);
+      this.glass(t, this.root + 36, this.root + 12, 2.5, 0.1);
+    }
+  }
   summonSound() { if (this.ctx) this.chirp(this.now()); }
   invertSound() { if (this.ctx) this.reverseSwell(this.now(), 0.8, this.deg(6) + 12); }
   slow(on) {

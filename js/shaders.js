@@ -16,6 +16,7 @@ export const worldFrag = /* glsl */`
   precision highp float;
   uniform float uTime, uIntensity, uHue, uKickAge, uPulse, uBubble, uFlash, uMelt, uCorridor, uPathOn, uWaveAge, uSkyMix, uInvert, uBend, uCollapse, uShadows, uScale, uFar, uFog, uPathAmp, uPathBob, uPathLift, uChamber;
   uniform vec3 uWaveOrigin, uKAxis;
+  uniform vec2 uSwell;
   uniform vec4 uDna;
   uniform int uW, uSky, uSky2, uFold, uSteps, uCollapseKind;
   varying vec3 vWorld;
@@ -323,9 +324,10 @@ export const worldFrag = /* glsl */`
   }
 
   // ======================= REALITY: an ocean at golden hour =======================
-  // Starts photographic. uBend (0..1) slowly breaks it: time thickens, rings
-  // spread from you, extra suns, the horizon curls up into a bowl, the sea
-  // turns kaleidoscopic, a second ocean folds down over the sky, colour leaks.
+  // Starts photographic, skimming low over the waves. uBend (0..1) is a timeline:
+  // a giant swell lifts you, water columns erupt around you, rings spread, extra
+  // suns rise, the sky cracks open, time thickens, the horizon curls into a bowl,
+  // the sea turns kaleidoscopic, a second ocean folds over the sky, colour leaks.
   const float WATER = -4.0;
   vec3 sunDir(){ return normalize(vec3(0.25, 0.1, -1.0)); }
   vec2 foldXZ(vec2 p, float k){
@@ -335,11 +337,17 @@ export const worldFrag = /* glsl */`
     a = abs(mod(a, seg) - seg*0.5);
     return mix(p, c + vec2(cos(a), sin(a))*l, k);
   }
+  float swellH(vec2 p){
+    if(uSwell.y < 0.001) return 0.0;
+    float dz = p.y - uSwell.x, w = dz > 0.0 ? 45.0 : 70.0;
+    float bend = 1.0 + 0.25*sin(p.x*0.02 + 1.3);              // the crest line isn't ruler-straight
+    return uSwell.y*bend*exp(-dz*dz/(w*w));
+  }
   float seaH(vec2 p){
     float b = uBend;
     p = foldXZ(p, smoothstep(0.5, 0.66, b));
     if(uMelt > 0.001) p += uMelt*6.0*sin(p.yx*0.07 + uTime*vec2(0.5, 0.37));
-    float spd = mix(1.0, 0.12, smoothstep(0.12, 0.4, b));
+    float spd = mix(1.0, 0.15, smoothstep(0.45, 0.65, b));
     float h = 0.0, a = 0.55, f = 0.14;
     vec2 d = vec2(0.8, 0.6);
     for(int i=0;i<6;i++){
@@ -351,7 +359,69 @@ export const worldFrag = /* glsl */`
     float rr = length(p - cameraPosition.xz);
     h += smoothstep(0.2, 0.45, b) * 0.5*sin(rr*0.5 - uTime*1.2) * exp(-rr*0.012);
     h += wave(vec3(p.x, WATER, p.y)) * 1.6;
+    // the rogue swell rolling in towards you (must match swellAt in main.js)
+    h += swellH(p);
     return WATER + h + smoothstep(0.3, 0.7, b)*rr*rr*0.0035;
+  }
+  vec3 skyReal(vec3 rd);
+  // water columns erupting in two rows either side of the flight path
+  float pillarRise(float id){ float hs = hash2(vec2(id, 7.3)); return smoothstep(0.27 + 0.13*hs, 0.33 + 0.13*hs, uBend); }
+  float sdPillars(vec3 p){
+    if(uBend < 0.26) return 1e5;
+    float px = pathXY(p.z).x, band = abs(p.x - px) - 34.0;
+    if(band > 2.0) return band;                                  // nowhere near a column: cheap
+    if(p.y > WATER + 230.0) return p.y - WATER - 225.0;
+    float d = 1e5;
+    float cz = floor(p.z/34.0), nb = fract(p.z/34.0) < 0.5 ? -1.0 : 1.0;
+    for(int k=0;k<2;k++){
+      float id = cz + (k == 0 ? 0.0 : nb), zc = (id + 0.5)*34.0;
+      for(int sd=0; sd<2; sd++){
+        float side = sd == 0 ? -1.0 : 1.0, hs = hash2(vec2(id, side*3.1));
+        float rise = pillarRise(id*2.0 + side);
+        if(rise < 0.001) continue;
+        vec2 c = vec2(pathXY(zc).x + side*(13.0 + 9.0*hs), zc + (hs - 0.5)*14.0);
+        float top = WATER - 6.0 + rise*(70.0 + 150.0*hash2(vec2(id, side + 9.0)));
+        float r = (2.2 + 1.6*hs)*(1.0 + 0.12*sin(p.y*0.35 - uTime*5.0 + hs*20.0)) * (1.0 + 0.9*smoothstep(top - 14.0, top, p.y));
+        d = min(d, length(vec2(length(p.xz - c), max(p.y - top, 0.0))) - r);
+      }
+    }
+    // columns in the unchecked row are at least 2m beyond its edge, so never step past that edge
+    float farEdge = nb < 0.0 ? (cz + 1.0)*34.0 - p.z : p.z - cz*34.0;
+    return min(d, farEdge + 2.0)*0.75;
+  }
+  vec3 shadePillar(vec3 p, vec3 rd, float t){
+    const vec2 k = vec2(1.0, -1.0); const float e = 0.05;     // 4-tap normal
+    vec3 n = normalize(k.xyy*sdPillars(p + k.xyy*e) + k.yyx*sdPillars(p + k.yyx*e) + k.yxy*sdPillars(p + k.yxy*e) + k.xxx*sdPillars(p + k.xxx*e));
+    float fr = 0.04 + 0.96*pow(1.0 - max(dot(n, -rd), 0.0), 4.0);
+    vec3 col = mix(vec3(0.02, 0.16, 0.2), skyReal(reflect(rd, n)), fr);
+    float back = pow(max(dot(rd, sunDir()), 0.0), 3.0);
+    col += vec3(0.05, 0.6, 0.5)*(0.25 + 0.9*back)*(1.0 - fr);                  // sunlight through the water
+    float a = atan(n.x, n.z);
+    float foam = noise(vec3(a*2.5, p.y*0.12 - uTime*2.5, floor(p.z/34.0)*3.1));
+    foam = smoothstep(0.62, 0.85, foam);
+    col = mix(col, vec3(0.95, 0.97, 1.0), foam*0.55);                          // foam racing upwards
+    col = mix(col, vec3(1.0), smoothstep(-0.2, 0.9, n.y)*0.6);                 // white spray on the tops
+    col += vec3(1.0, 0.75, 0.5)*pow(max(dot(reflect(rd, n), sunDir()), 0.0), 60.0)*1.5;
+    return col;
+  }
+  // cracks opening across the sky, colour pouring through
+  float skyCracks(vec3 rd, out float cell){
+    cell = 0.0;
+    float grow = smoothstep(0.36, 0.56, uBend);
+    if(grow < 0.001 || rd.y < -0.02) return 0.0;
+    vec2 q = rd.xz/(rd.y + 0.25)*2.2;
+    vec2 ip = floor(q), fp = fract(q);
+    float f1 = 8.0, f2 = 8.0;
+    for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){
+      vec2 g = vec2(float(i), float(j)), o = vec2(hash2(ip + g), hash2(ip + g + 17.1));
+      float dd = length(g + o - fp);
+      if(dd < f1){ f2 = f1; f1 = dd; cell = hash2(ip + g + 3.3); } else if(dd < f2) f2 = dd;
+    }
+    float reach = noise(vec3(q*0.35, 4.0));
+    float vis = smoothstep(reach - 0.06, reach + 0.06, grow*1.1 - 0.05);   // spreads outwards as grow rises
+    float e = f2 - f1, w = 0.03 + 0.07*grow;
+    float core = 1.0 - smoothstep(0.0, w, e), halo = exp(-e*e/(w*w*9.0))*0.6;
+    return min(core + halo, 1.0) * vis * smoothstep(-0.02, 0.06, rd.y);
   }
   vec3 skyReal(vec3 rd){
     float b = uBend;
@@ -392,6 +462,14 @@ export const worldFrag = /* glsl */`
     vec3 col = mix(deep, skyReal(rf), fr);
     col += vec3(1.0, 0.8, 0.6)*pow(max(dot(rf, sunDir()), 0.0), 300.0)*3.0;
     col += vec3(0.9)*smoothstep(0.55, 0.9, crest)*0.12;
+    float sw = uSwell.y > 0.001 ? swellH(p.xz)/uSwell.y : 0.0;
+    if(sw > 0.01 && !upper){
+      // the sun shines through the wall of water
+      float back = pow(max(dot(rd, sunDir()), 0.0), 2.0)*0.7 + 0.3;
+      col += vec3(0.05, 0.75, 0.55)*sw*(1.0 - sw*0.5)*back*0.9;
+      float foam = smoothstep(0.9, 0.99, sw)*smoothstep(0.45, 0.75, noise(vec3(p.xz*0.35, uTime*1.5)));
+      col = mix(col, vec3(1.0, 0.96, 0.9), foam*0.6);
+    }
     return col;
   }
   vec3 reality(vec3 ro, vec3 rd){
@@ -403,17 +481,20 @@ export const worldFrag = /* glsl */`
       rd.y += uMelt*0.14*sin(atan(rd.x, -rd.z)*3.0 + uTime*0.9);
       rd = normalize(rd);
     }
-    float t = 0.1; bool hit = false;
-    for(int i=0;i<90;i++){
+    float t = 0.1; bool hit = false, pil = false;
+    for(int i=0;i<100;i++){
+      if(i >= uSteps + 36) break;            // the frame-rate guard lightens the beach too
       vec3 p = ro + rd*t;
-      float dh = p.y - seaH(p.xz);
+      float dh = p.y - seaH(p.xz), dp = sdPillars(p);
+      if(dp < 0.002*t + 0.01){ hit = true; pil = true; break; }
       if(dh < 0.002*t){ hit = true; break; }
-      t += max(dh*0.55, 0.01*t + 0.02);
+      t += max(min(dh*0.55, dp), 0.01*t + 0.02);
       if(t > 500.0) break;
     }
     vec3 col = skyReal(rd);
+    if(!hit){ float cell, ck = skyCracks(rd, cell); if(ck > 0.0) col = mix(col, dpal(cell + uTime*0.15 + uHue)*3.5 + vec3(0.4)*ck*ck, ck); }
     if(hit){
-      col = shadeSea(ro + rd*t, rd, t, false);
+      col = pil ? shadePillar(ro + rd*t, rd, t) : shadeSea(ro + rd*t, rd, t, false);
       float sdh = max(dot(normalize(vec3(rd.x, 0.0, rd.z)), sunDir()), 0.0);
       vec3 haze = mix(vec3(0.95, 0.6, 0.42), vec3(1.0, 0.7, 0.45), pow(sdh, 6.0));
       col = mix(col, haze, 1.0 - exp(-t*0.006));
