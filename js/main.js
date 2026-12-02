@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=15';
-import * as SH from './shaders.js?v=15';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=16';
+import * as SH from './shaders.js?v=16';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -92,7 +92,7 @@ const state = {
   boost: 0, boostHeld: false, hue: 0, hueVel: 0, flow: 0, energy: 0.3, intensity: 1, timeScale: 1, timeTarget: 1,
   fold: 0, melt: 0, meltTarget: 0, meltBase: 0, invert: 0, invertTarget: 0, flash: 0, waveAge: 99, eyes: 0.1, eyesBase: 0.1,
   vel: new THREE.Vector3(), started: false, sinceAutoPortal: 0, passthrough: false,
-  nextEvent: 15, eyeMode: 'some', eyesHidden: false, skyMix: 0, skyFading: false, timers: [], bend: 0, bendBoost: 0, boostSmooth: 0, swellRide: 0, beatsDone: new Set(),
+  nextEvent: 15, dive: null, eyeMode: 'some', eyesHidden: false, skyMix: 0, skyFading: false, timers: [], bend: 0, bendBoost: 0, boostSmooth: 0, swellRide: 0, beatsDone: new Set(),
   tr: { phase: 'none', c: 0, kind: 0, next: 0 },
 };
 const dna = new THREE.Vector4(), dnaTarget = new THREE.Vector4();
@@ -146,6 +146,47 @@ const eyeData = Array.from({ length: EYES }, (_, i) => {
 });
 eyes.instanceColor.needsUpdate = true;
 scene.add(eyes);
+
+// The eye dive: a giant eye rises on the path, you fly into its pupil, and come out of another one.
+const diveEye = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 96, 64), eyeMat, 1);
+diveEye.frustumCulled = false; diveEye.visible = false;
+diveEye.setColorAt(0, new THREE.Color(0.37, 0, 0));
+scene.add(diveEye);
+const pupilMat = new THREE.ShaderMaterial({
+  transparent: true, depthTest: false, depthWrite: false,
+  uniforms: { uDisk: { value: 0 }, uHole: { value: 9 }, uHue: { value: 0 }, uTime: { value: 0 }, uSeed: { value: 0.37 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    precision highp float;
+    uniform float uDisk, uHole, uHue, uTime, uSeed; varying vec2 vUv;
+    vec3 pal(float t){ return 0.5 + 0.5*cos(6.2831853*(t + vec3(0.0, 0.33, 0.67))); }
+    float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
+    float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+      return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+    vec3 iris(float r, float a, float edge){
+      float fib = 0.5 + 0.5*sin(a*90.0 + n(vec2(a*6.0, r*8.0))*9.0);
+      vec3 inner = pal(uHue + uSeed + 0.08)*1.3;
+      vec3 c = mix(inner, inner*0.25, clamp((r - edge)*1.6, 0.0, 1.0));   // same hue as the 3D iris, deepening outward
+      return c*(0.35 + 0.65*fib*n(vec2(cos(a)*12.0, sin(a)*12.0 + r*20.0 + uTime*0.4)));
+    }
+    void main(){
+      vec2 p = (vUv - 0.5)*8.0; float r = length(p), a = atan(p.y, p.x) + uTime*0.15;   // r = 1 at the edge of the view
+      vec4 o = vec4(0.0);
+      if(uDisk > 0.0){                              // the pupil swallows you
+        float ring = 1.4 + uDisk*0.4;
+        if(r < uDisk) o = vec4(0.0, 0.0, 0.0, 1.0);
+        else if(r < uDisk + ring){ float k = (r - uDisk)/ring; o = vec4(iris(k, a, 0.0), smoothstep(1.0, 0.25, k)); }
+      }
+      if(uHole < 8.0){                              // ...and another pupil opens onto the next world
+        float ring = 0.5 + uHole*0.35;
+        if(r > uHole + ring) o = vec4(0.0, 0.0, 0.0, 1.0);
+        else if(r > uHole){ float k = (r - uHole)/ring; o = vec4(iris(k, a, 0.0)*(1.0 - k*0.8), smoothstep(0.0, 0.6, k)); }
+      }
+      gl_FragColor = o;
+    }`,
+});
+const pupil = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6), pupilMat);
+pupil.position.z = -0.24; pupil.renderOrder = 30; pupil.visible = false;
 
 // =====================================================================
 // Light-bird flock
@@ -237,6 +278,7 @@ const vignetteMat = new THREE.ShaderMaterial({ vertexShader: SH.vignetteVert, fr
 const vignette = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), vignetteMat);
 vignette.position.z = -0.3; vignette.renderOrder = 25;
 camera.add(vignette);
+camera.add(pupil);
 
 // =====================================================================
 // Chapters + portals
@@ -298,6 +340,8 @@ function enterPortal() {
 const COLLAPSE_IN = 1.6, COLLAPSE_OUT = 2.2;
 function collapseInto(next, onSwitch) {
   if (state.tr.phase === 'in') return;
+  if (state.dive && state.dive.phase !== 'approach') return;   // already inside the eye
+  cancelDive();
   state.tr = { phase: 'in', c: state.tr.phase === 'out' ? state.tr.c : 0, kind: Math.floor(Math.random() * 4), next, onSwitch };
   portal.userData.active = false; portal.visible = false;
   music.collapseSound(COLLAPSE_IN);
@@ -537,7 +581,7 @@ function setPaused(p) {
 document.addEventListener('visibilitychange', () => { if (!renderer.xr.isPresenting) setPaused(document.hidden); });
 function begin() {
   overlay.classList.add('hidden'); state.started = true; if (document.activeElement) document.activeElement.blur();
-  CHAPTERS = makeJourney(); PATH.amp = PATH.bob = 1; PATH.lift = 0;
+  CHAPTERS = makeJourney(); PATH.amp = PATH.bob = 1; PATH.lift = 0; cancelDive();
   state.s = 0; state.yawOffset = 0; state.heading = 0; rig.position.set(0, 0, 0); state.vel.set(0, 0, 0); state.timers = [];
   portal.userData.active = false; portal.visible = false;
   applyChapter(0); music.start();
@@ -624,7 +668,8 @@ function moveJourney(dt) {
   state.hue = (state.hue + input.ry * dt * 0.1 + 1) % 1;
   state.chTime += dt;
   if (ch.reality) { realityTick(dt); rig.position.y += state.swellRide; return; }
-  if (state.chTime > ch.dur - 8 && !portal.userData.active) openPortalAhead();
+  if (state.chTime > ch.dur - 10 && !portal.userData.active && !state.dive && diveEligible(ch)) startDive(state.chapter + 1);
+  if (state.chTime > ch.dur - 8 && !portal.userData.active && !state.dive) openPortalAhead();
   // safety net: never get stuck in a chapter
   if (state.chTime > ch.dur + 10 && state.tr.phase === 'none') { if (state.chapter >= CHAPTERS.length - 1) finishJourney(); else collapseInto(state.chapter + 1); }
 }
@@ -669,6 +714,54 @@ function spawnEye(e) {
   e.q.random(); e.look.randomDirection().multiplyScalar(6); e.nextGlance = state.clockNow + rand(0.5, 2);
 }
 const eyeCol = new THREE.Color(), lookAtM = new THREE.Matrix4(), qT = new THREE.Quaternion(), gaze = new THREE.Vector3();
+function diveEligible(ch) {
+  return state.mode === 'journey' && ch.world === 4 && state.eyeMode !== 'off' && !state.eyesHidden && state.chapter < CHAPTERS.length - 1;
+}
+function startDive(next) {
+  if (state.dive || state.tr.phase !== 'none') return;
+  state.dive = { phase: 'approach', t: 0, next, size: 0, ahead: THREE.MathUtils.clamp(state.curSpeed * 6, 28, 60) };   // ~6 s away
+  const seed = Math.random();
+  diveEye.setColorAt(0, eyeCol.setRGB(seed, 0, 0)); diveEye.instanceColor.needsUpdate = true;
+  pupilMat.uniforms.uSeed.value = seed;
+  diveEye.visible = true; music.realityBeat('swell');
+}
+function cancelDive() { if (!state.dive) return; state.dive = null; diveEye.visible = false; pupil.visible = false; pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 9; }
+const diveQ = new THREE.Quaternion(), divePos = new THREE.Vector3();
+function updateDive(dt) {
+  const d = state.dive; if (!d) return;
+  d.t += dt;
+  pupilMat.uniforms.uHue.value = state.hue; pupilMat.uniforms.uTime.value = state.flow;
+  if (d.phase === 'approach') {
+    // the eye sits on the flight line ahead and stays centered on your head, so you fly straight into it
+    if (d.z === undefined) d.z = head.z - d.ahead;
+    const [px, py] = pathXY(d.z), [hx, hy] = pathXY(head.z);
+    divePos.set(px + (head.x - hx), py + (head.y - hy), d.z);
+    d.size = Math.min(8, d.size + dt * 3);
+    lookAtM.lookAt(head, divePos, UP); diveQ.setFromRotationMatrix(lookAtM);
+    diveEye.setMatrixAt(0, m4.compose(divePos, diveQ, s3.set(d.size, d.size, d.size)));
+    diveEye.instanceMatrix.needsUpdate = true;
+    if (head.distanceTo(divePos) < d.size * 1.08) {
+      // pupil (radius 0.18 at depth 0.72 of the eye) as a fraction of the view's half-height right now
+      const dist = Math.max(0.3, head.distanceTo(divePos) - d.size * 0.72);
+      d.start = THREE.MathUtils.clamp(Math.tan(Math.atan(d.size * 0.18 / dist)) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), 0.15, 0.9);
+      d.phase = 'enter'; d.t = 0; pupil.visible = true; music.collapseSound(0.7); state.timeTarget = 0.5;
+    }
+  } else if (d.phase === 'enter') {
+    const k = Math.min(1, d.t / 0.55);
+    pupilMat.uniforms.uDisk.value = d.start + k * k * (2.7 - d.start);
+    if (k >= 1) {
+      diveEye.visible = false; d.phase = 'dark'; d.t = 0;
+      applyChapter(d.next); state.timeTarget = 1;
+      pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 0; pupilMat.uniforms.uSeed.value = Math.random();
+    }
+  } else if (d.phase === 'dark') {
+    if (d.t > 0.35) { d.phase = 'open'; d.t = 0; for (const e of eyeData) e.blink = 1; }
+  } else if (d.phase === 'open') {
+    const k = Math.min(1, d.t / 1.4);
+    pupilMat.uniforms.uHole.value = k * k * 2.8;
+    if (k >= 1) cancelDive();
+  }
+}
 function updateEyes(dt, kick) {
   const beachEyes = state.eyeMode === 'off' ? 0 : state.eyeMode === 'lots' ? 0.6 : 0.2;
   const count = state.eyesHidden ? 0 : Math.round((CHAPTERS[state.chapter].reality ? THREE.MathUtils.smoothstep(state.bend, 0.6, 0.95) * beachEyes : state.eyes) * EYES);
@@ -740,7 +833,7 @@ function frame() {
       state.nextEvent -= dt;
       if (state.nextEvent <= 0 && state.tr.phase === 'none') { happen(); state.nextEvent = rand(14, 24); }
     }
-    updateCollapse(dt);
+    updateCollapse(dt); updateDive(dt);
     for (let i = state.timers.length - 1; i >= 0; i--) if (state.timers[i].at <= now) { const t = state.timers[i]; state.timers.splice(i, 1); t.fn(); }
   }
   headWorld(head);
@@ -809,4 +902,4 @@ function frame() {
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
