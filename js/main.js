@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=18';
-import * as SH from './shaders.js?v=18';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=23';
+import * as SH from './shaders.js?v=23';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -154,11 +154,11 @@ diveEye.setColorAt(0, new THREE.Color(0.37, 0, 0));
 scene.add(diveEye);
 const pupilMat = new THREE.ShaderMaterial({
   transparent: true, depthTest: false, depthWrite: false,
-  uniforms: { uDisk: { value: 0 }, uHole: { value: 9 }, uHue: { value: 0 }, uTime: { value: 0 }, uSeed: { value: 0.37 }, uFade: { value: 1 } },
+  uniforms: { uDisk: { value: 0 }, uCenter: { value: new THREE.Vector2() }, uHole: { value: 9 }, uHue: { value: 0 }, uTime: { value: 0 }, uSeed: { value: 0.37 }, uFade: { value: 1 } },
   vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `
     precision highp float;
-    uniform float uDisk, uHole, uHue, uTime, uSeed, uFade; varying vec2 vUv;
+    uniform float uDisk, uHole, uHue, uTime, uSeed, uFade; uniform vec2 uCenter; varying vec2 vUv;
     vec3 pal(float t){ return 0.5 + 0.5*cos(6.2831853*(t + vec3(0.0, 0.33, 0.67))); }
     float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
     float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -170,7 +170,7 @@ const pupilMat = new THREE.ShaderMaterial({
       return c*(0.35 + 0.65*fib*n(vec2(cos(a)*12.0, sin(a)*12.0 + r*20.0 + uTime*0.4)));
     }
     void main(){
-      vec2 p = (vUv - 0.5)*8.0; float r = length(p), a = atan(p.y, p.x) + uTime*0.15;   // r = 1 at the edge of the view
+      vec2 p = (vUv - 0.5)*8.0 - uCenter; float r = length(p), a = atan(p.y, p.x) + uTime*0.15;   // r = 1 at the edge of the view
       vec4 o = vec4(0.0);
       if(uDisk > 0.0){                              // the pupil swallows you
         float ring = 1.4 + uDisk*0.4;
@@ -721,12 +721,14 @@ function startDive(next) {
   if (state.dive || state.tr.phase !== 'none') return;
   state.dive = { phase: 'approach', t: 0, next, size: 0, ahead: THREE.MathUtils.clamp(state.curSpeed * 6, 28, 60) };   // ~6 s away
   const seed = Math.random();
-  diveEye.setColorAt(0, eyeCol.setRGB(seed, 0, 0)); diveEye.instanceColor.needsUpdate = true;
+  diveEye.setColorAt(0, eyeCol.setRGB(seed, 0, 1)); diveEye.instanceColor.needsUpdate = true;   // blue = steady pupil
   pupilMat.uniforms.uSeed.value = seed;
   diveEye.visible = true; music.realityBeat('swell');
 }
-function cancelDive() { if (!state.dive) return; state.dive = null; diveEye.visible = false; pupil.visible = false; pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 9; pupilMat.uniforms.uFade.value = 1; state.timeTarget = 1; }
-const diveQ = new THREE.Quaternion(), divePos = new THREE.Vector3();
+function cancelDive() { if (!state.dive) return; state.dive = null; diveEye.visible = false; pupil.visible = false; pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 9; pupilMat.uniforms.uFade.value = 1; pupilMat.uniforms.uCenter.value.set(0, 0); state.timeTarget = 1; }
+const diveQ = new THREE.Quaternion(), divePos = new THREE.Vector3(), diveFwd = new THREE.Vector3(), diveAim = new THREE.Vector3(), diveLocal = new THREE.Vector3();
+// where the eye's pupil sits on screen, in the overlay's units (1 = half the view's height)
+function pupilScreen(out) { diveLocal.copy(divePos); camera.worldToLocal(diveLocal); const z = Math.max(0.3, -diveLocal.z); return out.set(1.2 * diveLocal.x / z, 1.2 * diveLocal.y / z); }
 function updateDive(dt) {
   const d = state.dive; if (!d) return;
   d.t += dt;
@@ -737,26 +739,31 @@ function updateDive(dt) {
     const [px, py] = pathXY(d.z), [hx, hy] = pathXY(head.z);
     divePos.set(px + (head.x - hx), py + (head.y - hy), d.z);
     d.grow = Math.min(1, (d.grow || 0) + dt / 2.4); d.size = 8 * d.grow * d.grow * (3 - 2 * d.grow);   // rises smoothly
+    // ...and as it rises it glides into the middle of your view and locks on, so you always fly straight into its pupil
+    camera.getWorldDirection(diveFwd);
+    if (!d.aim) d.aim = diveFwd.clone(); else d.aim.lerp(diveFwd, Math.min(1, dt * 2)).normalize();
+    const lock = THREE.MathUtils.smoothstep(d.grow, 0.15, 1);
+    divePos.lerp(diveAim.copy(head).addScaledVector(d.aim, head.distanceTo(divePos)), lock);
     lookAtM.lookAt(head, divePos, UP); diveQ.setFromRotationMatrix(lookAtM);
     diveEye.setMatrixAt(0, m4.compose(divePos, diveQ, s3.set(d.size, d.size, d.size)));
     diveEye.instanceMatrix.needsUpdate = true;
-    if (head.distanceTo(divePos) < d.size * 1.08) {
-      // pupil (radius 0.18 at depth 0.72 of the eye) as a fraction of the view's half-height right now
-      const dist = Math.max(0.3, head.distanceTo(divePos) - d.size * 0.72);
-      d.start = THREE.MathUtils.clamp(Math.tan(Math.atan(d.size * 0.18 / dist)) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), 0.15, 0.9);
+    if (head.distanceTo(divePos) - state.curSpeed * dt * 1.5 < d.size * 1.25) {   // looks one step ahead, so even at warp speed you never overshoot the hand-off
+      // how big the pupil looks through the cornea right now, in the overlay's units (measured from renders of the eye)
+      d.start = THREE.MathUtils.clamp(0.29 / Math.max(0.05, head.distanceTo(divePos) / d.size - 0.787), 0.15, 1.3);
       d.off = divePos.clone().sub(head);   // from here the eye travels with you, so you can't fly through it before the pupil takes over
       d.phase = 'enter'; d.t = 0; pupil.visible = true; pupilMat.uniforms.uFade.value = 0; music.collapseSound(1.1);
     }
   } else if (d.phase === 'enter') {
     divePos.copy(head).add(d.off); diveEye.setMatrixAt(0, m4.compose(divePos, diveQ, s3.set(d.size, d.size, d.size))); diveEye.instanceMatrix.needsUpdate = true;
     const k = Math.min(1, d.t / 1.1), e = k * k * (3 - 2 * k);           // ease in and out
-    pupilMat.uniforms.uFade.value = Math.min(1, d.t / 0.3);                // blend over the real eye
+    pupilMat.uniforms.uFade.value = Math.min(1, d.t / 0.15);               // blend over the real eye, quickly so the two pupils never show doubled
     pupilMat.uniforms.uDisk.value = d.start + e * (2.7 - d.start);
+    pupilScreen(pupilMat.uniforms.uCenter.value).multiplyScalar(1 - e);   // the overlay starts exactly on the real pupil and slides to the middle as it swallows the view
     state.timeTarget = 1 - 0.6 * e;
     if (k >= 1) {
       diveEye.visible = false; d.phase = 'dark'; d.t = 0;
       applyChapter(d.next); state.timeTarget = 1; pupilMat.uniforms.uFade.value = 1;
-      pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 0; pupilMat.uniforms.uSeed.value = Math.random();
+      pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 0; pupilMat.uniforms.uSeed.value = Math.random(); pupilMat.uniforms.uCenter.value.set(0, 0);
     }
   } else if (d.phase === 'dark') {
     if (d.t > 0.6) { d.phase = 'open'; d.t = 0; for (const e of eyeData) e.blink = 1; }

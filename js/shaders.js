@@ -714,10 +714,10 @@ export const eyeFrag = /* glsl */`
     c += lin(pal(uHue + 0.3))*pow(max(dot(d, normalize(vec3(-0.8, 0.15, -0.5))), 0.0), 8.0)*2.0;
     return c;
   }
-  vec3 irisCol(vec2 h, float seed){
+  vec3 irisCol(vec2 h, float seed, float steady){
     float r = length(h)/0.6;
     float a = atan(h.y, h.x) + r*0.9*sin(uTime*0.25 + seed*6.0);           // a slow psychedelic swirl
-    float pupil = 0.3 + 0.14*uKick + 0.05*sin(uTime*0.9 + seed*20.0);
+    float pupil = mix(0.3 + 0.14*uKick + 0.05*sin(uTime*0.9 + seed*20.0), 0.35, steady);   // the dive eye's pupil holds still, so the dive overlay can match it exactly
     vec3 inner = lin(pal(uHue + seed + 0.08))*1.4;
     vec3 outer = lin(pal(uHue + seed + 0.5))*0.9;
     vec3 c = mix(inner, outer, smoothstep(pupil + 0.05, 0.85, r));
@@ -753,7 +753,7 @@ export const eyeFrag = /* glsl */`
       vec3 R = refract(V, P, 0.75);
       float tz = (0.72 - P.z)/min(R.z, -0.05);
       vec3 hp = P + R*tz;
-      vec3 ir = irisCol(hp.xy, seed);
+      vec3 ir = irisCol(hp.xy, seed, vSeed.b);
       float lightIn = 0.3 + 0.7*max(dot(n, KEY), 0.0);
       col = mix(col, ir*lightIn*2.0, corneaMix);
     }
