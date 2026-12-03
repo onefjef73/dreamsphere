@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=17';
-import * as SH from './shaders.js?v=17';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=18';
+import * as SH from './shaders.js?v=18';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -744,9 +744,11 @@ function updateDive(dt) {
       // pupil (radius 0.18 at depth 0.72 of the eye) as a fraction of the view's half-height right now
       const dist = Math.max(0.3, head.distanceTo(divePos) - d.size * 0.72);
       d.start = THREE.MathUtils.clamp(Math.tan(Math.atan(d.size * 0.18 / dist)) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), 0.15, 0.9);
+      d.off = divePos.clone().sub(head);   // from here the eye travels with you, so you can't fly through it before the pupil takes over
       d.phase = 'enter'; d.t = 0; pupil.visible = true; pupilMat.uniforms.uFade.value = 0; music.collapseSound(1.1);
     }
   } else if (d.phase === 'enter') {
+    divePos.copy(head).add(d.off); diveEye.setMatrixAt(0, m4.compose(divePos, diveQ, s3.set(d.size, d.size, d.size))); diveEye.instanceMatrix.needsUpdate = true;
     const k = Math.min(1, d.t / 1.1), e = k * k * (3 - 2 * k);           // ease in and out
     pupilMat.uniforms.uFade.value = Math.min(1, d.t / 0.3);                // blend over the real eye
     pupilMat.uniforms.uDisk.value = d.start + e * (2.7 - d.start);
