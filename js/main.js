@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=25';
-import * as SH from './shaders.js?v=25';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=26';
+import * as SH from './shaders.js?v=26';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -549,13 +549,13 @@ function readOptions() {
   state.mode = radio('mode'); state.speedSetting = parseFloat(radio('speed'));
   state.comfort = radio('comfort') === 'on'; state.quality = radio('quality');
   state.eyeMode = radio('eyes'); state.eyesHidden = false;
-  perf.level = 0; perf.lockUp = false; perf.bounces = 0; perf.upAt = -99; applyPerf();
+  perf.level = renderer.xr.isPresenting ? 1 : 0; perf.grace = 3; perf.lockUp = false; perf.bounces = 0; perf.upAt = -99; applyPerf();
 }
 
 // Frame-rate guard: if the headset can't keep up, quietly lighten the rendering.
 const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, lockUp: false, t: 0, grace: 0, upAt: -99, bounces: 0 };
 const PERF_STEPS = { smooth: [64, 52, 42, 34], sharp: [90, 72, 56, 42] };
-const FOVEATION = { smooth: [0.4, 0.6, 0.8, 1], sharp: [0.2, 0.4, 0.7, 1] };
+const FOVEATION = { smooth: [0.5, 0.75, 1, 1], sharp: [0.35, 0.6, 0.85, 1] };
 function applyPerf() {
   const q = state.quality === 'sharp' ? 'sharp' : 'smooth';
   U.uSteps.value = PERF_STEPS[q][perf.level];
@@ -569,11 +569,11 @@ function perfWatch(rawDt) {
   if (perf.grace > 0) { perf.grace -= rawDt; perf.avg = budget; return; } // let a change settle before judging it
   perf.avg += (rawDt - perf.avg) * 0.05;
   if (perf.avg > budget * 1.12) { perf.slow += rawDt; perf.good = 0; } else { perf.good += rawDt; perf.slow = 0; }
-  if (perf.slow > 1.5 && perf.level < 3) {
+  if (perf.slow > 0.6 && perf.level < 3) {
     if (perf.t - perf.upAt < 15 && ++perf.bounces >= 2) perf.lockUp = true; // keeps bouncing: stay down
-    perf.level++; perf.slow = perf.good = 0; perf.grace = 2; applyPerf();
+    perf.level++; perf.slow = perf.good = 0; perf.grace = 1; applyPerf();
   } else if (perf.good > 25 && perf.level > 0 && !perf.lockUp) {
-    perf.level--; perf.slow = perf.good = 0; perf.grace = 2; perf.upAt = perf.t; applyPerf();
+    perf.level--; perf.slow = perf.good = 0; perf.grace = 1.5; perf.upAt = perf.t; applyPerf();
   }
 }
 
@@ -601,6 +601,17 @@ const menuTex = new THREE.CanvasTexture(menuCanvas); menuTex.colorSpace = THREE.
 const menuMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.0, MENU_H / MENU_W),
   new THREE.MeshBasicMaterial({ map: menuTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
 menuMesh.renderOrder = 40; menuMesh.visible = false; scene.add(menuMesh);
+const lobbyBg = new THREE.Mesh(new THREE.SphereGeometry(30, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false,
+  vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'varying vec3 vD; void main(){ float h = vD.y*0.5+0.5; vec3 c = mix(vec3(0.02,0.01,0.05), vec3(0.16,0.05,0.26), smoothstep(0.15,0.75,h)); c += vec3(0.05,0.12,0.12)*pow(max(0.0,1.0-abs(vD.y)),6.0); gl_FragColor = vec4(c,1.0); }' }));
+lobbyBg.visible = false; lobbyBg.renderOrder = -2; lobbyBg.frustumCulled = false; scene.add(lobbyBg);
+let lobbyHidden = [];
+function enterLobby() {   // everything except the panel, the backdrop, the camera and the hands goes dark
+  const keep = new Set([menuMesh, lobbyBg, rig, camera, ...controllers]);
+  lobbyHidden = [...scene.children, ...rig.children].filter(o => !keep.has(o) && o.visible);
+  lobbyHidden.forEach(o => (o.visible = false)); lobbyBg.visible = true;
+}
+function leaveLobby() { lobbyHidden.forEach(o => (o.visible = true)); lobbyHidden = []; lobbyBg.visible = false; }
 const MENU_OPTS = [
   { name: 'mode', label: 'Mode', small: 'Journey flies you on a 12-minute ride; in Pilot you steer, forever.', choices: [['journey', 'Journey'], ['pilot', 'Pilot']] },
   { name: 'speed', label: 'Speed', choices: [['0.55', 'Gentle'], ['1', 'Normal'], ['1.7', 'Wild']] },
@@ -681,8 +692,8 @@ function drawVRMenu() {
   for (const t of MENU_POWERS) y = wrapText('• ' + t, 70, y, MENU_W - 140, 28) + 4;
   menuTex.needsUpdate = true;
 }
-function showVRMenu() { menuHover = [null, null]; drawVRMenu(); menuMesh.visible = true; menuPlaceIn = 8; lasers.forEach(l => (l.visible = true)); }
-function hideVRMenu() { menuMesh.visible = false; lasers.forEach(l => (l.visible = false)); }
+function showVRMenu() { menuHover = [null, null]; drawVRMenu(); enterLobby(); menuMesh.visible = true; menuPlaceIn = 8; lasers.forEach(l => (l.visible = true)); }
+function hideVRMenu() { if (menuMesh.visible) leaveLobby(); menuMesh.visible = false; lasers.forEach(l => (l.visible = false)); }
 function startFromVRMenu() { hideVRMenu(); readOptions(); begin(); }
 function placeVRMenu() {   // 1.9 m in front of wherever you're looking, upright, at eye height
   headWorld(head); const f = headForward(tmp3); f.y = 0;
@@ -717,7 +728,7 @@ function menuSelect(c) {   // trigger or pinch while the panel is up
 }
 async function startXR(mode, withMenu = false) {
   readOptions();
-  renderer.xr.setFramebufferScaleFactor(1);   // the headset's full recommended resolution (0.6 looked very pixelated)
+  renderer.xr.setFramebufferScaleFactor(state.quality === 'sharp' ? 0.85 : 0.7);   // 1.0 was far too heavy for the fractal shader on Quest (stutter)
   const session = await navigator.xr.requestSession(mode, { optionalFeatures: ['local-floor', 'hand-tracking'] });
   state.passthrough = mode === 'immersive-ar';
   sky.visible = !state.passthrough;
@@ -725,7 +736,7 @@ async function startXR(mode, withMenu = false) {
   moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = 1400;
   await renderer.xr.setSession(session);
   applyPerf();
-  perf.rate = 72;
+  perf.rate = 72; perf.level = 1; perf.grace = 3; applyPerf();
   if (session.updateTargetFrameRate && session.supportedFrameRates && [...session.supportedFrameRates].includes(72)) session.updateTargetFrameRate(72).catch(() => {});
   session.addEventListener('visibilitychange', () => setPaused(session.visibilityState !== 'visible'));
   if (withMenu) { overlay.classList.add('hidden'); showVRMenu(); }
@@ -1041,7 +1052,7 @@ function frame() {
   flockVis = Math.max(0.0001, magic);
   if (state.started) { updateEyes(dt, kick); updateFlock(dt * state.timeScale, now, kick, summonLocal); updatePortal(dt); }
 
-  sky.position.copy(head);
+  sky.position.copy(head); lobbyBg.position.copy(head);
   vignetteMat.uniforms.uAmt.value = renderer.xr.isPresenting && state.comfort ? THREE.MathUtils.clamp((state.curSpeed + (CHAPTERS[state.chapter].reality ? state.rideSpeed * 1.5 : 0) - 2.5) / 9, 0, 0.75) : 0;
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
