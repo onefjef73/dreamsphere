@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=23';
-import * as SH from './shaders.js?v=23';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=24';
+import * as SH from './shaders.js?v=24';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -605,8 +605,13 @@ async function startXR(mode) {
     overlay.classList.remove('hidden'); state.started = false; sky.visible = true; state.passthrough = false;
     renderer.setClearColor(0x000000, 1); moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = innerHeight;
     music.stop(); setPaused(false);
+    if (inStoreApp) window.close();   // the store app has no flat screen to fall back to
   });
 }
+// Inside the installed store app (Meta's web-app wrapper, which has getDigitalGoodsService), there is no start screen:
+// Meta requires immersive web apps to go straight into VR at launch, and opening the app counts as the click that allows it.
+const inStoreApp = window.getDigitalGoodsService !== undefined;
+if (inStoreApp && navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (ok) startXR('immersive-vr').catch(() => {}); });
 if (navigator.xr) {
   navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     btnVR.disabled = !ok; btnVR.textContent = ok ? 'Enter VR' : (isSecureContext ? 'VR not available here' : 'VR needs HTTPS');

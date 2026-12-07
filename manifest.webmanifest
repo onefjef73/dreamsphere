@@ -13,5 +13,5 @@
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
-  "ovr_package_name": "com.dreamsphere.quest"
+  "ovr_package_name": "io.github.onefjef73.dreamsphere"
 }
