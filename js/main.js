@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=24';
-import * as SH from './shaders.js?v=24';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=25';
+import * as SH from './shaders.js?v=25';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -457,6 +457,7 @@ for (let i = 0; i < 2; i++) {
   c.addEventListener('connected', e => { c.userData.hand = e.data.handedness; c.userData.isHand = !!e.data.hand; });
   c.addEventListener('disconnected', () => { c.userData.hand = null; c.userData.trigger = false; });
   c.addEventListener('selectstart', () => {
+    if (menuMesh.visible) { menuSelect(c); return; }
     const now = state.clockNow, dbl = now - c.userData.lastSelect < 0.4;
     c.userData.lastSelect = now;
     if (c.userData.hand === 'left') {
@@ -486,6 +487,7 @@ function processInputSources(sources) {
     const key = src.handedness + (src.hand ? '-hand' : ''), prev = prevButtons.get(key) || [];
     const pressed = i => gp.buttons[i] && gp.buttons[i].pressed && !prev[i];
     const buzz = () => { try { const h = gp.hapticActuators && gp.hapticActuators[0]; if (h && h.pulse) { const p = h.pulse(0.7, 70); if (p && p.catch) p.catch(() => {}); } } catch (e) {} };
+    if (!state.started) { prevButtons.set(key, Array.from(gp.buttons, b => b.pressed)); continue; }
     if ([4, 5].some(pressed) || (src.handedness === 'right' && !src.hand && pressed(3))) buzz();
     if (src.handedness === 'right') { if (pressed(4)) mutate(); if (pressed(5)) cycleFold(); if (!src.hand && pressed(3)) toggleEyes(); }
     if (src.handedness === 'left') { if (pressed(4)) openPortal(); if (pressed(5)) toggleMelt(); }
@@ -553,9 +555,12 @@ function readOptions() {
 // Frame-rate guard: if the headset can't keep up, quietly lighten the rendering.
 const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, lockUp: false, t: 0, grace: 0, upAt: -99, bounces: 0 };
 const PERF_STEPS = { smooth: [64, 52, 42, 34], sharp: [90, 72, 56, 42] };
+const FOVEATION = { smooth: [0.4, 0.6, 0.8, 1], sharp: [0.2, 0.4, 0.7, 1] };
 function applyPerf() {
-  U.uSteps.value = PERF_STEPS[state.quality === 'sharp' ? 'sharp' : 'smooth'][perf.level];
+  const q = state.quality === 'sharp' ? 'sharp' : 'smooth';
+  U.uSteps.value = PERF_STEPS[q][perf.level];
   U.uShadows.value = state.quality === 'sharp' && perf.level === 0 ? 1 : 0;
+  if (renderer.xr.isPresenting) renderer.xr.setFoveation(FOVEATION[q][perf.level]);   // blur the edges more only if the headset can't keep up
 }
 function perfWatch(rawDt) {
   if (!renderer.xr.isPresenting || state.paused || rawDt <= 0 || rawDt > 0.2) return;
@@ -586,32 +591,157 @@ function begin() {
   portal.userData.active = false; portal.visible = false;
   applyChapter(0); music.start();
 }
-async function startXR(mode) {
+// =====================================================================
+// In-VR start panel (store app): same choices as the web start screen, picked with the controller ray or a pinch
+// =====================================================================
+const MENU_W = 1024, MENU_H = 1430;
+const menuCanvas = document.createElement('canvas'); menuCanvas.width = MENU_W; menuCanvas.height = MENU_H;
+const mctx = menuCanvas.getContext('2d');
+const menuTex = new THREE.CanvasTexture(menuCanvas); menuTex.colorSpace = THREE.SRGBColorSpace; menuTex.anisotropy = 8;
+const menuMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.0, MENU_H / MENU_W),
+  new THREE.MeshBasicMaterial({ map: menuTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+menuMesh.renderOrder = 40; menuMesh.visible = false; scene.add(menuMesh);
+const MENU_OPTS = [
+  { name: 'mode', label: 'Mode', small: 'Journey flies you on a 12-minute ride; in Pilot you steer, forever.', choices: [['journey', 'Journey'], ['pilot', 'Pilot']] },
+  { name: 'speed', label: 'Speed', choices: [['0.55', 'Gentle'], ['1', 'Normal'], ['1.7', 'Wild']] },
+  { name: 'comfort', label: 'Comfort vignette', small: "Darkens the edges when you're moving fast.", choices: [['on', 'On'], ['off', 'Off']] },
+  { name: 'eyes', label: 'Eyes', small: 'The floating eyes that watch you in some worlds.', choices: [['off', 'Off'], ['some', 'Some'], ['lots', 'Lots']] },
+  { name: 'quality', label: 'Quality', choices: [['smooth', 'Smooth'], ['sharp', 'Sharp']] },
+];
+const MENU_POWERS = [...document.querySelectorAll('details li')].map(li => li.textContent).filter(t => !t.startsWith('On screen'));
+let menuHits = [], menuHover = [null, null], menuPlaceIn = 0;
+const laserGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
+const lasers = controllers.map(c => {
+  const l = new THREE.Line(laserGeo, new THREE.LineBasicMaterial({ color: 0xd9c2ff, transparent: true, opacity: 0.8, depthTest: false }));
+  l.renderOrder = 41; l.visible = false; c.add(l); return l;
+});
+function wrapText(text, x, y, maxW, lh) {
+  const words = text.split(' '); let line = '';
+  for (const w of words) { const t = line ? line + ' ' + w : w; if (mctx.measureText(t).width > maxW && line) { mctx.fillText(line, x, y); y += lh; line = w; } else line = t; }
+  if (line) { mctx.fillText(line, x, y); y += lh; }
+  return y;
+}
+function roundRect(x, y, w, h, r) { mctx.beginPath(); mctx.roundRect(x, y, w, h, r); }
+function drawVRMenu() {
+  const c = mctx, hov = new Set(menuHover.filter(Boolean)); menuHits = [];
+  c.clearRect(0, 0, MENU_W, MENU_H);
+  const bg = c.createRadialGradient(MENU_W / 2, MENU_H / 2, 50, MENU_W / 2, MENU_H / 2, MENU_H * 0.7);
+  bg.addColorStop(0, 'rgba(40,10,70,0.92)'); bg.addColorStop(1, 'rgba(7,4,15,0.94)');
+  roundRect(8, 8, MENU_W - 16, MENU_H - 16, 48); c.fillStyle = bg; c.fill();
+  c.strokeStyle = 'rgba(196,139,255,0.45)'; c.lineWidth = 3; c.stroke();
+  c.textBaseline = 'alphabetic';
+  // title
+  c.textAlign = 'center'; c.font = '300 78px system-ui, sans-serif';
+  const g = c.createLinearGradient(220, 0, 804, 0);
+  ['#c48bff', '#5ee6d0', '#ffd36e', '#ff6fb5'].forEach((col, i) => g.addColorStop(i / 3, col));
+  c.fillStyle = g; c.fillText('D R E A M S P H E R E', MENU_W / 2, 120);
+  c.font = '28px system-ui, sans-serif'; c.fillStyle = '#b8a9d9';
+  let y = wrapText(document.querySelector('.card > p').textContent, MENU_W / 2, 175, 860, 38);
+  // warning
+  c.font = '23px system-ui, sans-serif';
+  const warn = document.querySelector('.warn').textContent;
+  roundRect(70, y, MENU_W - 140, 104, 18); c.strokeStyle = 'rgba(196,139,255,0.4)'; c.lineWidth = 2; c.stroke();
+  wrapText(warn, MENU_W / 2, y + 40, MENU_W - 190, 31); y += 140;
+  // options
+  for (const o of MENU_OPTS) {
+    const cur = document.querySelector(`input[name="${o.name}"]:checked`).value;
+    c.textAlign = 'left'; c.font = '32px system-ui, sans-serif'; c.fillStyle = '#f3ecff'; c.fillText(o.label, 70, y + 40);
+    if (o.small) { c.font = '21px system-ui, sans-serif'; c.fillStyle = '#b8a9d9'; wrapText(o.small, 70, y + 72, 470, 26); }
+    c.font = '28px system-ui, sans-serif';
+    const ws = o.choices.map(([, t]) => c.measureText(t).width + 50), total = ws.reduce((a, b) => a + b, 0);
+    let x = MENU_W - 70 - total; const sy = y + 6, sh = 58;
+    roundRect(x, sy, total, sh, 29); c.strokeStyle = 'rgba(255,255,255,0.2)'; c.lineWidth = 2; c.stroke();
+    o.choices.forEach(([v, t], i) => {
+      const id = o.name + '=' + v, on = v === cur;
+      if (on || hov.has(id)) {
+        c.save(); roundRect(x, sy, total, sh, 29); c.clip();
+        if (on) { const sg = c.createLinearGradient(x, 0, x + ws[i], 0); sg.addColorStop(0, 'rgba(196,139,255,0.6)'); sg.addColorStop(1, 'rgba(94,230,208,0.5)'); c.fillStyle = sg; }
+        else c.fillStyle = 'rgba(196,139,255,0.22)';
+        c.fillRect(x, sy, ws[i], sh); c.restore();
+      }
+      c.textAlign = 'center'; c.fillStyle = on ? '#f3ecff' : '#b8a9d9'; c.fillText(t, x + ws[i] / 2, sy + 39);
+      menuHits.push({ id, x, y: sy, w: ws[i], h: sh, act: () => { document.querySelector(`input[name="${o.name}"][value="${v}"]`).checked = true; } });
+      x += ws[i];
+    });
+    y += o.small ? 112 : 84;
+  }
+  // start button
+  y += 10;
+  const bx = 70, bw = MENU_W - 140, bh = 96, hot = hov.has('start');
+  roundRect(bx, y, bw, bh, 48);
+  const bgB = c.createLinearGradient(bx, 0, bx + bw, 0);
+  bgB.addColorStop(0, hot ? 'rgba(196,139,255,0.85)' : 'rgba(196,139,255,0.6)'); bgB.addColorStop(1, hot ? 'rgba(94,230,208,0.75)' : 'rgba(94,230,208,0.5)');
+  c.fillStyle = bgB; c.fill();
+  c.textAlign = 'center'; c.font = '40px system-ui, sans-serif'; c.fillStyle = '#ffffff'; c.fillText('Start', MENU_W / 2, y + 62);
+  menuHits.push({ id: 'start', x: bx, y, w: bw, h: bh, act: startFromVRMenu });
+  y += bh + 50;
+  // powers
+  c.textAlign = 'left'; c.font = '30px system-ui, sans-serif'; c.fillStyle = '#f3ecff'; c.fillText(document.querySelector('summary').textContent, 70, y); y += 40;
+  c.font = '21px system-ui, sans-serif'; c.fillStyle = '#b8a9d9';
+  for (const t of MENU_POWERS) y = wrapText('• ' + t, 70, y, MENU_W - 140, 28) + 4;
+  menuTex.needsUpdate = true;
+}
+function showVRMenu() { menuHover = [null, null]; drawVRMenu(); menuMesh.visible = true; menuPlaceIn = 8; lasers.forEach(l => (l.visible = true)); }
+function hideVRMenu() { menuMesh.visible = false; lasers.forEach(l => (l.visible = false)); }
+function startFromVRMenu() { hideVRMenu(); readOptions(); begin(); }
+function placeVRMenu() {   // 1.9 m in front of wherever you're looking, upright, at eye height
+  headWorld(head); const f = headForward(tmp3); f.y = 0;
+  if (f.lengthSq() < 1e-4) f.set(0, 0, -1); f.normalize();
+  menuMesh.position.copy(head).addScaledVector(f, 1.9); menuMesh.position.y = head.y - 0.12;
+  menuMesh.lookAt(head.x, menuMesh.position.y, head.z);
+}
+const menuRay = new THREE.Raycaster(), rayQ = new THREE.Quaternion();
+function menuPoint(c) {   // the panel pixel a controller points at, or null
+  c.updateMatrixWorld();
+  menuRay.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  menuRay.ray.direction.set(0, 0, -1).applyQuaternion(c.getWorldQuaternion(rayQ));
+  const hit = menuRay.intersectObject(menuMesh)[0];
+  return hit ? { x: hit.uv.x * MENU_W, y: (1 - hit.uv.y) * MENU_H, d: hit.distance } : null;
+}
+const menuTarget = p => p && menuHits.find(h => p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h);
+function updateVRMenu() {
+  if (!menuMesh.visible) return;
+  if (menuPlaceIn > 0 && renderer.xr.isPresenting && --menuPlaceIn === 0) placeVRMenu();   // wait a few frames for a real head pose
+  let changed = false;
+  controllers.forEach((c, i) => {
+    const p = c.userData.hand ? menuPoint(c) : null, t = menuTarget(p), id = t ? t.id : null;
+    lasers[i].visible = !!c.userData.hand; lasers[i].scale.z = p ? p.d : 3;
+    if (id !== menuHover[i]) { menuHover[i] = id; changed = true; }
+  });
+  if (changed) drawVRMenu();
+}
+function menuSelect(c) {   // trigger or pinch while the panel is up
+  const t = menuTarget(menuPoint(c)); if (!t) return;
+  t.act(); if (menuMesh.visible) drawVRMenu();
+  try { const src = renderer.xr.getSession()?.inputSources; for (const s of src || []) if (s.handedness === c.userData.hand) s.gamepad?.hapticActuators?.[0]?.pulse?.(0.5, 40)?.catch?.(() => {}); } catch (e) {}
+}
+async function startXR(mode, withMenu = false) {
   readOptions();
-  renderer.xr.setFramebufferScaleFactor(state.quality === 'sharp' ? 0.8 : 0.6);
+  renderer.xr.setFramebufferScaleFactor(1);   // the headset's full recommended resolution (0.6 looked very pixelated)
   const session = await navigator.xr.requestSession(mode, { optionalFeatures: ['local-floor', 'hand-tracking'] });
   state.passthrough = mode === 'immersive-ar';
   sky.visible = !state.passthrough;
   renderer.setClearColor(0x000000, state.passthrough ? 0 : 1);
   moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = 1400;
   await renderer.xr.setSession(session);
-  renderer.xr.setFoveation(state.quality === 'sharp' ? 0.6 : 1);
+  applyPerf();
   perf.rate = 72;
   if (session.updateTargetFrameRate && session.supportedFrameRates && [...session.supportedFrameRates].includes(72)) session.updateTargetFrameRate(72).catch(() => {});
   session.addEventListener('visibilitychange', () => setPaused(session.visibilityState !== 'visible'));
-  begin();
+  if (withMenu) { overlay.classList.add('hidden'); showVRMenu(); }
+  else begin();
   if (state.passthrough) { state.mode = 'pilot'; setTimeout(openPortalAhead, 1500); }
   session.addEventListener('end', () => {
     overlay.classList.remove('hidden'); state.started = false; sky.visible = true; state.passthrough = false;
     renderer.setClearColor(0x000000, 1); moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = innerHeight;
-    music.stop(); setPaused(false);
+    music.stop(); setPaused(false); hideVRMenu();
     if (inStoreApp) window.close();   // the store app has no flat screen to fall back to
   });
 }
-// Inside the installed store app (Meta's web-app wrapper, which has getDigitalGoodsService), there is no start screen:
-// Meta requires immersive web apps to go straight into VR at launch, and opening the app counts as the click that allows it.
+// Inside the installed store app (Meta's web-app wrapper, which has getDigitalGoodsService), Meta requires immersive
+// web apps to go straight into VR at launch, so the start screen is shown as a floating panel inside VR instead.
 const inStoreApp = window.getDigitalGoodsService !== undefined;
-if (inStoreApp && navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (ok) startXR('immersive-vr').catch(() => {}); });
+if (inStoreApp && navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (ok) startXR('immersive-vr', true).catch(() => {}); });
 if (navigator.xr) {
   navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     btnVR.disabled = !ok; btnVR.textContent = ok ? 'Enter VR' : (isSecureContext ? 'VR not available here' : 'VR needs HTTPS');
@@ -842,6 +972,7 @@ function frame() {
   perfWatch(rawDt);
   const dt = state.paused ? 0 : rawDt, now = (state.clockNow += dt);
   if (!state.paused) { if (renderer.xr.isPresenting) readXRInput(); else readDesktopInput(); }
+  updateVRMenu();
 
   if (state.started && !state.paused) {
     snapTurn();
@@ -920,4 +1051,4 @@ function frame() {
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, showVRMenu, hideVRMenu, drawVRMenu, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
