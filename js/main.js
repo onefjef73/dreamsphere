@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=27';
-import * as SH from './shaders.js?v=27';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=28';
+import * as SH from './shaders.js?v=28';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -107,6 +107,7 @@ const U = {
   uWaveAge: { value: 99 }, uWaveOrigin: { value: new THREE.Vector3(0, -999, 0) }, uDna: { value: dna },
   uW: { value: 0 }, uSky: { value: 1 }, uSky2: { value: 1 }, uSkyMix: { value: 0 }, uInvert: { value: 0 },
   uFold: { value: 0 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uPathAmp: { value: 1 }, uPathBob: { value: 1 }, uPathLift: { value: 0 }, uChamber: { value: 0 }, uKAxis: { value: new THREE.Vector3(0, 0, -1) }, uSwell: { value: new THREE.Vector2(0, 0) }, uSteps: { value: 64 }, uBend: { value: 0 }, uCollapse: { value: 0 }, uCollapseKind: { value: 0 }, uShadows: { value: 0 },
+  uPix: { value: 0 }, uSkipRect: { value: new THREE.Vector4(-1, -1, -1, -1) },
 };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(40, 64, 32),
   new THREE.ShaderMaterial({ uniforms: U, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthWrite: false }));
@@ -558,7 +559,8 @@ function readOptions() {
 // as this headset can hold right now. Ray steps are only cut if the resolution is already at its floor.
 const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, t: 0, grace: 0, rate: 72, res: 0.6, safe: 0.4, ceil: 1, failAt: -99, lvlAt: -99, lvlLock: 0 };
 const PERF_STEPS = { smooth: [64, 52, 42, 34], sharp: [90, 72, 56, 42] };
-const RES = { min: 0.4, max: 1 };
+const RES = { min: 0.4, max: 1 };   // of the sharp centre inset; the periphery runs at about half
+perf.resP = () => Math.min(0.6, Math.max(0.25, perf.res * 0.5));
 function applyPerf() {
   const q = state.quality === 'sharp' ? 'sharp' : 'smooth';
   U.uSteps.value = PERF_STEPS[q][perf.level];
@@ -603,17 +605,52 @@ function begin() {
   applyChapter(0); music.start();
 }
 // =====================================================================
-// VR world rendering: each eye's view of the fractal world is drawn into its own texture at perf.res,
-// then laid into that eye with a sharp upscale. Everything else (eyes, birds, trails, the menu) stays at full resolution.
+// VR world rendering, foveated. The fractal world is far too heavy to raymarch at full headset resolution,
+// so each eye gets two renders: a sharp INSET covering the centre ~55° of view (where you look) at perf.res,
+// and a softer PERIPHERY for the whole view at about half that, blended together smoothly (no blocks, no seam).
+// Everything else (eyes, birds, trails, the menu) is drawn at full eye resolution on top.
 // =====================================================================
+const INSET = 0.42;   // half-size of the sharp inset in each eye's NDC (about ±27° of view: where your eyes actually look)
 const worldScene = new THREE.Scene();
 const worldMeshXR = new THREE.Mesh(sky.geometry, sky.material); worldMeshXR.frustumCulled = false; worldScene.add(worldMeshXR);
-const worldRT = [0, 1].map(() => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
-const eyeCam = [0, 1].map(() => { const c = new THREE.PerspectiveCamera(); c.matrixAutoUpdate = false; c.matrixWorldAutoUpdate = false; return c; });
-const compMats = worldRT.map(rt => new THREE.ShaderMaterial({ uniforms: { tWorld: { value: rt.texture }, uSize: { value: new THREE.Vector2(64, 64) } },
+const mkRT = () => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+const worldRT = [mkRT(), mkRT()], insetRT = [mkRT(), mkRT()];
+const mkCam = () => { const c = new THREE.PerspectiveCamera(); c.matrixAutoUpdate = false; c.matrixWorldAutoUpdate = false; return c; };
+const eyeCam = [mkCam(), mkCam()], insetCam = [mkCam(), mkCam()];
+const compMats = [0, 1].map(i => new THREE.ShaderMaterial({
+  uniforms: { tWorld: { value: worldRT[i].texture }, uSize: { value: new THREE.Vector2(64, 64) },
+              tInset: { value: insetRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) }, uInRect: { value: new THREE.Vector4(0, 0, INSET, INSET) }, uInOn: { value: 0 } },
   vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.BackSide, depthWrite: false, depthTest: false }));
 const comps = compMats.map((m, i) => { const o = new THREE.Mesh(new THREE.SphereGeometry(35, 48, 24), m); o.layers.set(i + 1); o.frustumCulled = false; o.renderOrder = -1; o.visible = false; scene.add(o); return o; });
 const SKY_LAYER_HIDDEN = 5;
+const insetM = new THREE.Matrix4();
+const fit = (rt, w, h) => { if (rt.width !== w || rt.height !== h) rt.setSize(w, h); };
+const px4 = v => Math.max(64, Math.round(v / 4) * 4);
+// One eye: periphery (whole view, inner part skipped) then the inset. Shared by VR and the local tests.
+function renderEyeWorld(i, src, vpW, vpH, resI, resP) {
+  const q = state.quality === 'sharp' ? 'sharp' : 'smooth', steps = PERF_STEPS[q][perf.level];
+  const ec = eyeCam[i], ic = insetCam[i], m = compMats[i].uniforms;
+  ec.matrixWorld.copy(src.matrixWorld); ec.matrixWorldInverse.copy(src.matrixWorldInverse);
+  ec.projectionMatrix.copy(src.projectionMatrix); ec.projectionMatrixInverse.copy(src.projectionMatrixInverse);
+  const P = ec.projectionMatrix.elements, cx = -P[8], cy = -P[9];   // where straight ahead lands in this eye's NDC (frustums are asymmetric)
+  // periphery
+  const pw = px4(vpW * resP), ph = px4(vpH * resP); fit(worldRT[i], pw, ph); m.uSize.value.set(pw, ph);
+  const inner = INSET * 0.82, mx = 3 / pw * 2, my = 3 / ph * 2;   // skip what the inset fully covers (minus the upscale filter's reach)
+  U.uSkipRect.value.set(((cx - inner + mx) * 0.5 + 0.5) * pw, ((cy - inner + my) * 0.5 + 0.5) * ph, ((cx + inner - mx) * 0.5 + 0.5) * pw, ((cy + inner - my) * 0.5 + 0.5) * ph);
+  U.uPix.value = Math.max(2 / (P[0] * pw), 2 / (P[5] * ph)); U.uSteps.value = Math.round(steps * 0.65); U.uShadows.value = 0;
+  renderer.setRenderTarget(worldRT[i]); renderer.render(worldScene, ec);
+  // inset: same view, projection narrowed to the centre rectangle
+  insetM.set(1 / INSET, 0, 0, -cx / INSET, 0, 1 / INSET, 0, -cy / INSET, 0, 0, 1, 0, 0, 0, 0, 1);
+  ic.matrixWorld.copy(ec.matrixWorld); ic.matrixWorldInverse.copy(ec.matrixWorldInverse);
+  ic.projectionMatrix.multiplyMatrices(insetM, ec.projectionMatrix); ic.projectionMatrixInverse.copy(ic.projectionMatrix).invert();
+  const iw = px4(vpW * INSET * resI), ih = px4(vpH * INSET * resI); fit(insetRT[i], iw, ih); m.uInSize.value.set(iw, ih);
+  m.uInRect.value.set(cx, cy, INSET, INSET); m.uInOn.value = 1;
+  const IP = ic.projectionMatrix.elements;
+  U.uSkipRect.value.set(-1, -1, -1, -1); U.uPix.value = Math.max(2 / (IP[0] * iw), 2 / (IP[5] * ih));
+  U.uSteps.value = steps; U.uShadows.value = state.quality === 'sharp' && perf.level === 0 ? 1 : 0;
+  renderer.setRenderTarget(insetRT[i]); renderer.render(worldScene, ic);
+  U.uPix.value = 0; applyPerf();   // leave the flat-screen path exactly as it was
+}
 function renderWorldXR() {
   const xr = renderer.xr;
   xr.updateCamera(camera);
@@ -624,17 +661,52 @@ function renderWorldXR() {
   worldMeshXR.position.copy(head);
   const prevRT = renderer.getRenderTarget();
   xr.enabled = false;
-  for (let i = 0; i < Math.min(2, cams.length); i++) {
-    const vp = cams[i].viewport;
-    const w = Math.max(64, Math.round(vp.z * perf.res / 4) * 4), h = Math.max(64, Math.round(vp.w * perf.res / 4) * 4);
-    if (worldRT[i].width !== w || worldRT[i].height !== h) { worldRT[i].setSize(w, h); compMats[i].uniforms.uSize.value.set(w, h); }
-    const ec = eyeCam[i];
-    ec.matrixWorld.copy(cams[i].matrixWorld); ec.matrixWorldInverse.copy(cams[i].matrixWorldInverse);
-    ec.projectionMatrix.copy(cams[i].projectionMatrix); ec.projectionMatrixInverse.copy(cams[i].projectionMatrixInverse);
-    renderer.setRenderTarget(worldRT[i]); renderer.render(worldScene, ec);
-  }
+  for (let i = 0; i < Math.min(2, cams.length); i++) renderEyeWorld(i, cams[i], cams[i].viewport.z, cams[i].viewport.w, perf.res, perf.resP());
   xr.enabled = true;
   renderer.setRenderTarget(prevRT);
+}
+
+// ---- Temporary headset diagnostics (installed store app only): performance numbers, sent to the developer's Mac ----
+const DIAG_URL = 'https://jake-brisbane-lean-draft.trycloudflare.com/log';
+const diag = { frames: 0, slow: 0, dtSum: 0, gpuWorld: [], gpuMain: [], pending: [], last: 0, ext: undefined, gpu: '' };
+const diagOn = () => window.getDigitalGoodsService !== undefined || /[?&]diag\b/.test(location.search);
+function diagSend(kind) {
+  if (!diagOn()) return;
+  const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
+  const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
+  const body = { kind, v: 28, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+    fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
+    rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
+    res: +perf.res.toFixed(3), resP: +perf.resP().toFixed(3), level: perf.level, safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3), quality: state.quality,
+    inset: [insetRT[0].width, insetRT[0].height], periph: [worldRT[0].width, worldRT[0].height],
+    frames: diag.frames, avgMs: diag.frames ? +(diag.dtSum / diag.frames * 1000).toFixed(2) : null, slowPct: diag.frames ? +(100 * diag.slow / diag.frames).toFixed(1) : null,
+    gpuWorldMs: med(diag.gpuWorld), gpuMainMs: med(diag.gpuMain), world: CHAPTERS[state.chapter] && CHAPTERS[state.chapter].world, started: state.started, menu: menuMesh.visible };
+  diag.frames = diag.slow = diag.dtSum = 0; diag.gpuWorld = []; diag.gpuMain = [];
+  fetch(DIAG_URL, { method: 'POST', mode: 'no-cors', keepalive: true, body: JSON.stringify(body) }).catch(() => {});
+}
+function diagBegin(kind) {   // GPU timer around a pass, every 15th frame
+  if (!diagOn() || !renderer.xr.isPresenting) return null;
+  const gl = renderer.getContext();
+  if (diag.ext === undefined) {
+    diag.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    const ri = gl.getExtension('WEBGL_debug_renderer_info'); diag.gpu = ri ? gl.getParameter(ri.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  }
+  if (!diag.ext || diag.frames % 15 !== 0 || diag.pending.length > 6) return null;
+  const q = gl.createQuery(); gl.beginQuery(diag.ext.TIME_ELAPSED_EXT, q); return { q, kind };
+}
+function diagEnd(h) { if (!h) return; const gl = renderer.getContext(); gl.endQuery(diag.ext.TIME_ELAPSED_EXT); diag.pending.push(h); }
+function diagFrame(rawDt) {
+  if (!diagOn() || !renderer.xr.isPresenting) return;
+  diag.frames++; diag.dtSum += rawDt; if (rawDt > 1.5 / (perf.rate || 72)) diag.slow++;
+  if (diag.ext) {
+    const gl = renderer.getContext(), disjoint = gl.getParameter(diag.ext.GPU_DISJOINT_EXT);
+    diag.pending = diag.pending.filter(h => {
+      if (!gl.getQueryParameter(h.q, gl.QUERY_RESULT_AVAILABLE)) return true;
+      if (!disjoint) (h.kind === 'world' ? diag.gpuWorld : diag.gpuMain).push(gl.getQueryParameter(h.q, gl.QUERY_RESULT) / 1e6);
+      gl.deleteQuery(h.q); return false;
+    });
+  }
+  const now = performance.now(); if (now - diag.last > 5000) { diag.last = now; diagSend(state.started ? 'play' : 'menu'); }
 }
 
 // =====================================================================
@@ -817,6 +889,7 @@ async function startXR(mode, withMenu = false) {
   perf.rate = 72; perf.res = 0.6; perf.safe = 0.4; perf.ceil = 1; perf.level = 0; perf.grace = 1.5; applyPerf();
   if (session.updateTargetFrameRate && session.supportedFrameRates && [...session.supportedFrameRates].includes(72)) session.updateTargetFrameRate(72).catch(() => {});
   session.addEventListener('visibilitychange', () => setPaused(session.visibilityState !== 'visible'));
+  setTimeout(() => diagSend('start'), 1500);
   if (withMenu) { overlay.classList.add('hidden'); showVRMenu(); }
   else begin();
   if (state.passthrough) { state.mode = 'pilot'; setTimeout(openPortalAhead, 1500); }
@@ -1136,10 +1209,11 @@ function frame() {
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
-  if (renderer.xr.isPresenting) renderWorldXR();
-  renderer.render(scene, camera);
+  if (renderer.xr.isPresenting) { const h = diagBegin('world'); renderWorldXR(); diagEnd(h); }
+  { const h = diagBegin('main'); renderer.render(scene, camera); diagEnd(h); }
+  diagFrame(rawDt);
 }
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, showVRMenu, hideVRMenu, drawVRMenu, renderWorldXR, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, renderEyeWorld, insetRT, insetCam, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, renderWorldXR, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };

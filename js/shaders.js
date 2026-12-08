@@ -19,6 +19,8 @@ export const worldFrag = /* glsl */`
   uniform vec2 uSwell;
   uniform vec4 uDna;
   uniform int uW, uSky, uSky2, uFold, uSteps, uCollapseKind;
+  uniform float uPix;      // angular size of one pixel of this render (tan units); 0 = unknown (flat screen)
+  uniform vec4 uSkipRect;  // VR periphery pass: pixels the sharp inset fully covers, skipped
   varying vec3 vWorld;
   #define TAU 6.2831853
 
@@ -597,7 +599,7 @@ export const worldFrag = /* glsl */`
       vec3 p = ro + rd*t;
       float d = map(p);
       glow += 1.0/(1.0 + d*d*400.0);
-      if(d < 0.0012*t + 0.0015){ hit = true; break; }
+      if(d < max(0.0012, uPix*0.7)*t + 0.0015){ hit = true; break; }
       t += d*0.75*(1.0 - 0.55*uCollapse);
       if(t > uFar) break;
     }
@@ -608,7 +610,7 @@ export const worldFrag = /* glsl */`
     vec3 sk = lin(sky(collapseDir(rd)));
     vec3 col = sk;
     if(hit){
-      float eps = 0.0015 + 0.0012*t;
+      float eps = 0.0015 + max(0.0012, uPix*0.5)*t;
       vec2 e = vec2(eps, -eps);
       vec3 n = normalize(e.xyy*map(p+e.xyy) + e.yyx*map(p+e.yyx) + e.yxy*map(p+e.yxy) + e.xxx*map(p+e.xxx));
       vec3 V = -rd;
@@ -643,6 +645,7 @@ export const worldFrag = /* glsl */`
   }
 
   void main(){
+    if(gl_FragCoord.x > uSkipRect.x && gl_FragCoord.y > uSkipRect.y && gl_FragCoord.x < uSkipRect.z && gl_FragCoord.y < uSkipRect.w){ gl_FragColor = vec4(0.0); return; }
     vec3 ro = cameraPosition;
     vec3 rd = normalize(vWorld - cameraPosition);
     vec3 rdView = rd;                          // the true view direction, before any kaleidoscope
@@ -872,16 +875,23 @@ export const compositeVert = /* glsl */`
   void main(){ vClip = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = vClip; }`;
 export const compositeFrag = /* glsl */`
   precision highp float;
-  uniform sampler2D tWorld; uniform vec2 uSize;
+  uniform sampler2D tWorld, tInset; uniform vec2 uSize, uInSize; uniform vec4 uInRect; uniform float uInOn;
   varying vec4 vClip;
-  void main(){
-    vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;
-    vec2 sp = uv * uSize, t1 = floor(sp - 0.5) + 0.5, f = sp - t1;
+  vec3 cr(sampler2D tex, vec2 uv, vec2 size){   // Catmull-Rom upscale in 5 bilinear taps
+    vec2 sp = uv * size, t1 = floor(sp - 0.5) + 0.5, f = sp - t1;
     vec2 w0 = f*(-0.5 + f*(1.0 - 0.5*f)), w1 = 1.0 + f*f*(-2.5 + 1.5*f), w2 = f*(0.5 + f*(2.0 - 1.5*f)), w3 = f*f*(-0.5 + 0.5*f);
-    vec2 w12 = w1 + w2, t12 = (t1 + w2/w12)/uSize, t0 = (t1 - 1.0)/uSize, t3 = (t1 + 2.0)/uSize;
-    vec3 c = texture2D(tWorld, vec2(t12.x, t0.y)).rgb*(w12.x*w0.y) + texture2D(tWorld, vec2(t0.x, t12.y)).rgb*(w0.x*w12.y)
-           + texture2D(tWorld, t12).rgb*(w12.x*w12.y) + texture2D(tWorld, vec2(t3.x, t12.y)).rgb*(w3.x*w12.y)
-           + texture2D(tWorld, vec2(t12.x, t3.y)).rgb*(w12.x*w3.y);
-    c /= w12.x*w0.y + w0.x*w12.y + w12.x*w12.y + w3.x*w12.y + w12.x*w3.y;
+    vec2 w12 = w1 + w2, t12 = (t1 + w2/w12)/size, t0 = (t1 - 1.0)/size, t3 = (t1 + 2.0)/size;
+    vec3 c = texture2D(tex, vec2(t12.x, t0.y)).rgb*(w12.x*w0.y) + texture2D(tex, vec2(t0.x, t12.y)).rgb*(w0.x*w12.y)
+           + texture2D(tex, t12).rgb*(w12.x*w12.y) + texture2D(tex, vec2(t3.x, t12.y)).rgb*(w3.x*w12.y)
+           + texture2D(tex, vec2(t12.x, t3.y)).rgb*(w12.x*w3.y);
+    return c / (w12.x*w0.y + w0.x*w12.y + w12.x*w12.y + w3.x*w12.y + w12.x*w3.y);
+  }
+  void main(){
+    vec2 ndc = vClip.xy / vClip.w;
+    float k = 0.0; vec2 q = vec2(0.0);
+    if(uInOn > 0.5){ q = (ndc - uInRect.xy) / uInRect.zw; k = smoothstep(0.0, 0.18, 1.0 - max(abs(q.x), abs(q.y))); }
+    vec3 c = vec3(0.0);
+    if(k < 1.0) c = cr(tWorld, ndc*0.5 + 0.5, uSize);
+    if(k > 0.0) c = mix(c, cr(tInset, q*0.5 + 0.5, uInSize), k);
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
   }`;
