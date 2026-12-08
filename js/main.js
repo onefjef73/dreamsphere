@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=28';
-import * as SH from './shaders.js?v=28';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=29';
+import * as SH from './shaders.js?v=29';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -667,14 +667,14 @@ function renderWorldXR() {
 }
 
 // ---- Temporary headset diagnostics (installed store app only): performance numbers, sent to the developer's Mac ----
-const DIAG_URL = 'https://jake-brisbane-lean-draft.trycloudflare.com/log';
+const DIAG_URL = 'https://candles-boulevard-restaurant-binary.trycloudflare.com/log';
 const diag = { frames: 0, slow: 0, dtSum: 0, gpuWorld: [], gpuMain: [], pending: [], last: 0, ext: undefined, gpu: '' };
 const diagOn = () => window.getDigitalGoodsService !== undefined || /[?&]diag\b/.test(location.search);
 function diagSend(kind) {
   if (!diagOn()) return;
   const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
   const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
-  const body = { kind, v: 28, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+  const body = { kind, v: 29, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
     fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
     rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
     res: +perf.res.toFixed(3), resP: +perf.resP().toFixed(3), level: perf.level, safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3), quality: state.quality,
