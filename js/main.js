@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=32';
-import * as SH from './shaders.js?v=32';
-import { createWorlds } from './worlds.js?v=32';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=33';
+import * as SH from './shaders.js?v=33';
+import { createWorlds } from './worlds.js?v=33';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -51,7 +51,7 @@ function makeChapter(fam, energy) {
   return {
     world: fam.w, sky: Math.floor(Math.random() * SKIES), energy,
     speed: fam.speed * (0.55 + energy * 0.75), dur: Math.round(rand(55, 80)),
-    fold: Math.random() < 0.3 ? pick([3, 5, 6, 8]) : 0, melt: Math.random() < 0.2 ? 1 : 0,
+    fold: 0, melt: 0,
     eyes: fam.w === 4 ? 1 : (Math.random() < 0.25 ? rand(0.4, 0.8) : rand(0, 0.2)),            // "Lots"
     eyesSome: fam.w === 4 ? 0.5 : (Math.random() < 0.15 ? rand(0.08, 0.2) : 0),                 // "Some" (default)
     style: styleFor(energy), root: 44 + Math.floor(Math.random() * 12), scale: pick(SCALE_NAMES),
@@ -110,7 +110,7 @@ const U = {
   uW: { value: 0 }, uSky: { value: 1 }, uSky2: { value: 1 }, uSkyMix: { value: 0 }, uInvert: { value: 0 },
   uFold: { value: 0 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uPathAmp: { value: 1 }, uPathBob: { value: 1 }, uPathLift: { value: 0 }, uChamber: { value: 0 }, uKAxis: { value: new THREE.Vector3(0, 0, -1) }, uSwell: { value: new THREE.Vector2(0, 0) }, uSteps: { value: 64 }, uBend: { value: 0 }, uCollapse: { value: 0 }, uCollapseKind: { value: 0 }, uShadows: { value: 0 },
   uPix: { value: 0 }, uSkipRect: { value: new THREE.Vector4(-1, -1, -1, -1) },
-  uLite: { value: 0 }, uBgOnly: { value: 1 }, uHead: { value: new THREE.Vector3(0, 1.6, 0) }, tBg0: { value: null }, tBg1: { value: null }, uBgInfo: { value: new THREE.Vector3(1, 1, 1) },
+  uMtn: { value: 1 }, uAppear: { value: 1 }, uLite: { value: 0 }, uBgOnly: { value: 1 }, uHead: { value: new THREE.Vector3(0, 1.6, 0) }, tBg0: { value: null }, tBg1: { value: null }, uBgInfo: { value: new THREE.Vector3(1, 1, 1) },
 };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(40, 64, 32),
   new THREE.ShaderMaterial({ uniforms: U, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthWrite: false }));
@@ -120,11 +120,21 @@ scene.add(sky);
 // =====================================================================
 // Portal
 // =====================================================================
-const PU = { ...U, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uCollapse: { value: 0 }, uBend: { value: 0 }, uW: { value: 1 }, uSky: { value: 2 }, uSkyMix: { value: 0 }, uDna: { value: new THREE.Vector4() }, uFold: { value: 0 }, uMelt: { value: 0 }, uInvert: { value: 0 } };
+const PU = { ...U, uBgOnly: { value: 1 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uCollapse: { value: 0 }, uBend: { value: 0 }, uW: { value: 1 }, uSky: { value: 2 }, uSkyMix: { value: 0 }, uDna: { value: new THREE.Vector4() }, uFold: { value: 0 }, uMelt: { value: 0 }, uInvert: { value: 0 } };
 const portal = new THREE.Group();
 const PORTAL_R = 2.7;
-portal.add(new THREE.Mesh(new THREE.CircleGeometry(PORTAL_R, 96),
-  new THREE.ShaderMaterial({ uniforms: PU, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.DoubleSide })));
+// inside the ring: the next world's sky, rendered small per eye (renderBackground) and laid in like the sky behind you
+const portalSkyScene = new THREE.Scene();
+const portalSky = new THREE.Mesh(new THREE.SphereGeometry(40, 48, 24), new THREE.ShaderMaterial({ uniforms: PU, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthWrite: false }));
+portalSky.frustumCulled = false; portalSkyScene.add(portalSky);
+const portalRT = [0, 1].map(() => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
+const portalDiscs = [0, 1].map(i => {
+  const m = new THREE.Mesh(new THREE.CircleGeometry(PORTAL_R, 96), new THREE.ShaderMaterial({
+    uniforms: { tWorld: { value: portalRT[i].texture }, uSize: { value: new THREE.Vector2(64, 64) }, tInset: { value: portalRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) },
+                uInRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uInOn: { value: 0 }, tFold: { value: null }, uVP: { value: new THREE.Matrix4() }, uFoldOn: { value: 0 }, uTime: U.uTime, uFold: { value: 0 }, uKAxis: U.uKAxis },
+    vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.DoubleSide }));
+  m.layers.set(i + 1); m.frustumCulled = false; portal.add(m); return m;
+});
 const rimMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
 const rim1 = new THREE.Mesh(new THREE.TorusGeometry(PORTAL_R + 0.05, 0.09, 16, 160), rimMat);
 const rim2 = new THREE.Mesh(new THREE.TorusGeometry(PORTAL_R + 0.35, 0.03, 8, 6), rimMat);
@@ -205,8 +215,8 @@ flock.frustumCulled = false;
 const birds = Array.from({ length: BIRDS }, (_, i) => {
   flock.setColorAt(i, new THREE.Color(Math.random(), 0, 0));
   const a = Math.random() * TAU;
-  return { p: new THREE.Vector3(Math.cos(a) * 4, 1 + Math.random() * 2, Math.sin(a) * 4), v: new THREE.Vector3(),
-    ph: Math.random(), r: 2.5 + Math.random() * 3.5, w: (0.25 + Math.random() * 0.4) * (Math.random() < 0.5 ? -1 : 1), h: Math.random() };
+  return { p: new THREE.Vector3(Math.cos(a) * 4, 1 + Math.random() * 2, Math.sin(a) * 4), v: new THREE.Vector3(), prev: new THREE.Vector3(),
+    ph: Math.random(), r: 2.5 + Math.random() * 3.5, w: (0.25 + Math.random() * 0.4) * (Math.random() < 0.5 ? -1 : 1), h: Math.random(), alive: false, age: 0 };
 });
 flock.instanceColor.needsUpdate = true;
 rig.add(flock);
@@ -227,6 +237,21 @@ const motes = new THREE.Points(moteGeo, moteMat); motes.frustumCulled = false;
 scene.add(motes);
 
 // =====================================================================
+// Stars for the night sky: real points, drawn sharp (painted into the soft background they'd jitter)
+// =====================================================================
+const tmpStar = new THREE.Vector3(), STARS = 1800;
+const starGeo = new THREE.BufferGeometry(); {
+  const p = new Float32Array(STARS * 3), b = new Float32Array(STARS);
+  for (let i = 0; i < STARS; i++) { tmpStar.randomDirection().multiplyScalar(600); p.set([tmpStar.x, tmpStar.y, tmpStar.z], i * 3); b[i] = Math.pow(Math.random(), 3); }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(p, 3)); starGeo.setAttribute('bright', new THREE.BufferAttribute(b, 1));
+}
+const starMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uVis: { value: 0 }, uTime: U.uTime, uPx: { value: 1 } },
+  vertexShader: 'attribute float bright; uniform float uTime, uPx; varying float vB; void main(){ vB = bright*(0.75 + 0.25*sin(uTime*2.0 + position.x)); gl_PointSize = (1.6 + 2.2*bright)*uPx; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.0); }',
+  fragmentShader: 'uniform float uVis; varying float vB; void main(){ float r = length(gl_PointCoord - 0.5)*2.0; float a = smoothstep(1.0, 0.3, r); gl_FragColor = vec4(vec3(0.9, 0.93, 1.0)*a*(0.35 + 1.6*vB)*uVis, 1.0); }' });
+const stars = new THREE.Points(starGeo, starMat); stars.frustumCulled = false; stars.renderOrder = -1; scene.add(stars);
+
+// =====================================================================
 // Mirrored light painting
 // =====================================================================
 const TRAIL_N = 1400;
@@ -238,13 +263,19 @@ const trailGeo = new THREE.BufferGeometry();
 trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
 trailGeo.setAttribute('birth', new THREE.BufferAttribute(trailBirth, 1));
 trailGeo.setAttribute('hand', new THREE.BufferAttribute(trailHand, 1));
-for (let k = 0; k < 6; k++) for (const flip of [1, -1]) {
-  const pts = new THREE.Points(trailGeo, trailMat);
-  pts.frustumCulled = false; pts.rotation.y = k * TAU / 6; pts.scale.x = flip;
-  rig.add(pts);
-}
+{ const pts = new THREE.Points(trailGeo, trailMat); pts.frustumCulled = false; rig.add(pts); }   // the birds' light trails
 let trailHead = 0;
-const lastPaint = { left: null, right: null };
+const lastPaint = { left: null, right: null }, fireDir = new THREE.Vector3();
+function trailAdd(from, to, now, tag) {   // a short streak of light between two points (rig space)
+  const n = Math.min(6, Math.max(1, Math.ceil(from.distanceTo(to) / 0.12)));
+  for (let s = 1; s <= n; s++) {
+    tmp.copy(from).lerp(to, s / n);
+    trailPos[trailHead * 3] = tmp.x; trailPos[trailHead * 3 + 1] = tmp.y; trailPos[trailHead * 3 + 2] = tmp.z;
+    trailBirth[trailHead] = now; trailHand[trailHead] = tag;
+    trailHead = (trailHead + 1) % TRAIL_N;
+  }
+  trailGeo.attributes.position.needsUpdate = trailGeo.attributes.birth.needsUpdate = trailGeo.attributes.hand.needsUpdate = true;
+}
 function paintAt(hand, local, now) {
   const prev = lastPaint[hand];
   const steps = prev ? Math.min(10, Math.max(1, Math.ceil(prev.distanceTo(local) / 0.015))) : 1;
@@ -313,14 +344,14 @@ function nextChapterIndex() {
 function openPortal() {
   if (state.tr.phase === 'in') return;           // already collapsing into a new world
   if (state.mode === 'journey' && state.chapter >= CHAPTERS.length - 1) { finishJourney(); return; }
-  collapseInto(nextChapterIndex());
+  openPortalAhead();   // X / double pinch: a portal opens ahead of you
 }
 function openPortalAhead() {
   if (portal.userData.active || state.tr.phase !== 'none') return;
   if (state.mode === 'journey' && state.chapter >= CHAPTERS.length - 1) { finishJourney(); return; }
   const next = nextChapterIndex(), ch = CHAPTERS[next];
   { const sp = SPACE[ch.world]; PU.uScale.value = sp.scale; PU.uFar.value = Math.min(sp.far, 90); PU.uFog.value = sp.fog; }
-  PU.uW.value = ch.world; PU.uSky.value = ch.sky; PU.uFold.value = ch.fold; PU.uMelt.value = ch.melt; PU.uDna.value.set(0, 0, 0, 0);
+  PU.uW.value = ch.world; PU.uSky.value = ch.sky; PU.uFold.value = 0; PU.uMelt.value = 0; PU.uDna.value.set(...ch.dna);
   headWorld(head);
   if (state.mode === 'journey') {
     // close enough that you reach it in a few seconds, at any speed
@@ -340,7 +371,15 @@ function openPortalAhead() {
 }
 function enterPortal() {
   portal.userData.active = false; portal.visible = false;
-  collapseInto(portal.userData.next);
+  switchWorld(portal.userData.next);
+}
+// Arrive in the next world: you're already inside its sky (that's what the portal showed); its landscape forms
+// out of the haze around you over a second and a half.
+function switchWorld(next) {
+  if (state.tr.phase !== 'none') return;
+  applyChapter(next); U.uAppear.value = 0;
+  state.flash = Math.max(state.flash, 0.2); state.waveAge = 0; headWorld(head); U.uWaveOrigin.value.copy(head);
+  music.collapseSound(0.6);
 }
 // The world caves in on itself (1.6 s), the new one is born out of the wreckage (2.2 s)
 const COLLAPSE_IN = 2.0, COLLAPSE_OUT = 2.6;
@@ -374,7 +413,17 @@ function updateCollapse(dt) {
   U.uCollapseKind.value = tr.kind;
 }
 function finishJourney() {
-  collapseInto(0, () => backToMenu());
+  if (state.dive || state.tr.phase !== 'none') return;
+  if (state.eyeMode !== 'off' && !state.eyesHidden) startDive('loop');
+  else { loopJourney(); U.uAppear.value = 0; }
+}
+// A fresh journey, starting at the ocean again, picked up wherever you are (the dive's darkness hides the jump)
+function loopJourney() {
+  CHAPTERS = makeJourney(); PATH.amp = PATH.bob = 1; PATH.lift = 0;
+  state.s = 0; state.heading = 0; rig.position.set(0, 0, 0); state.vel.set(0, 0, 0);
+  portal.userData.active = false; portal.visible = false;
+  worlds.prepare(CHAPTERS);
+  applyChapter(0);
 }
 function updatePortal(dt) {
   if (!portal.userData.active) return;
@@ -445,7 +494,8 @@ let lastHappening = '';
 function eyeLevel(ch) { return state.eyeMode === 'off' ? 0 : state.eyeMode === 'lots' ? ch.eyes : (ch.eyesSome ?? ch.eyes * 0.3); }
 function toggleEyes() { state.eyesHidden = !state.eyesHidden; state.flash = Math.max(state.flash, 0.15); }
 function happen() {
-  const name = pick(HAPPENING_NAMES.filter(n => n !== lastHappening && n !== 'swarm'));
+  // only events that change light and colour happen by themselves; shape changes are yours (A, B, Y)
+  const name = pick(HAPPENING_NAMES.filter(n => n !== lastHappening && !['swarm', 'fold', 'mutate', 'melt'].includes(n)));
   lastHappening = name; HAPPENINGS[name]();
 }
 
@@ -569,10 +619,11 @@ const RES = { min: 0, max: 1 };
 // From the top of the dial down: sky resolution, then how far fine geometry reaches, then the Quest's own
 // edge blur (soft, not blocky, on clean geometry), then simpler surface patterns as the very last step.
 const clamp01 = x => Math.min(1, Math.max(0, x));
-perf.bgRes = () => 0.3 + 0.36 * clamp01((perf.res - 0.6) / 0.4);
-perf.detail = () => 0.5 + 0.5 * clamp01((perf.res - 0.15) / 0.45);
-perf.fov = () => clamp01(1 - perf.res / 0.3) * 0.9;
-perf.lite = () => (perf.res < 0.08 ? 1 : 0);
+perf.bgRes = () => 0.55 + 0.25 * clamp01((perf.res - 0.5) / 0.5);
+perf.detail = () => 0.75 + 0.25 * clamp01((perf.res - 0.15) / 0.35);
+perf.fov = () => clamp01(1 - perf.res / 0.25) * 0.35;
+perf.lite = () => (perf.res < 0.06 ? 1 : 0);
+perf.skyInset = () => 0.75 + 0.25 * clamp01((perf.res - 0.4) / 0.4);   // the sky's sharp middle: 0.75 .. full resolution
 function applyPerf() {
   const q = state.quality === 'sharp' ? 'sharp' : 'smooth';
   U.uSteps.value = PERF_STEPS[q][perf.level];
@@ -625,12 +676,13 @@ function begin() {
 const worldScene = new THREE.Scene();
 const worldMeshXR = new THREE.Mesh(sky.geometry, sky.material); worldMeshXR.frustumCulled = false; worldScene.add(worldMeshXR);
 const mkRT = () => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
-const worldRT = [mkRT(), mkRT()];
+const worldRT = [mkRT(), mkRT()], skyInsetRT = [mkRT(), mkRT()];
+const SKY_INSET = 0.42;   // the middle of each eye's view (about ±27°): the sky is drawn at full resolution there
 const mkCam = () => { const c = new THREE.PerspectiveCamera(); c.matrixAutoUpdate = false; c.matrixWorldAutoUpdate = false; return c; };
-const eyeCam = [mkCam(), mkCam()];
+const eyeCam = [mkCam(), mkCam()], portalCam = mkCam(), insetCam = mkCam(), insetM = new THREE.Matrix4();
 const compMats = [0, 1].map(i => new THREE.ShaderMaterial({
   uniforms: { tWorld: { value: worldRT[i].texture }, uSize: { value: new THREE.Vector2(64, 64) },
-              tInset: { value: worldRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) }, uInRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uInOn: { value: 0 },
+              tInset: { value: skyInsetRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) }, uInRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uInOn: { value: 0 },
               tFold: { value: null }, uVP: { value: new THREE.Matrix4() }, uFoldOn: { value: 0 }, uTime: U.uTime, uFold: U.uFold, uKAxis: U.uKAxis },
   vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.BackSide, depthWrite: false, depthTest: false }));
 const comps = compMats.map((m, i) => { const o = new THREE.Mesh(new THREE.SphereGeometry(35, 48, 24), m); o.layers.set(i + 1); o.frustumCulled = false; o.renderOrder = -1; o.visible = false; scene.add(o); return o; });
@@ -664,6 +716,7 @@ function renderBackground() {
   if (!want) return false;
   worldMeshXR.position.copy(head);
   U.uBgOnly.value = meshWorlds ? 1 : 0; U.uPix.value = 0; U.uSkipRect.value.set(-1, -1, -1, -1);
+  U.uMtn.value = meshWorlds ? 0 : 1;   // the mountains are geometry: keep them out of the soft background
   const fold = folding(), foldN = U.uFold.value;
   if (fold) U.uFold.value = 0;   // the composite does the folding
   const res = meshWorlds ? (inXR ? perf.bgRes() : 0.6) : (inXR ? 0.45 : 1);
@@ -678,7 +731,27 @@ function renderBackground() {
     if (fold) ec.projectionMatrix.premultiply(WIDEN);
     ec.projectionMatrixInverse.copy(ec.projectionMatrix).invert();
     renderer.setRenderTarget(worldRT[i]); renderer.render(worldScene, ec);
+    // the sharp middle: same view, projection narrowed to the centre rectangle, at full eye resolution
+    const cm = compMats[i].uniforms; cm.uInOn.value = 0;
+    if (!fold && meshWorlds) {
+      const P = ec.projectionMatrix.elements, cx = -P[8], cy = -P[9];
+      insetM.set(1 / SKY_INSET, 0, 0, -cx / SKY_INSET, 0, 1 / SKY_INSET, 0, -cy / SKY_INSET, 0, 0, 1, 0, 0, 0, 0, 1);
+      insetCam.matrixWorld.copy(ec.matrixWorld); insetCam.matrixWorldInverse.copy(ec.matrixWorldInverse);
+      insetCam.projectionMatrix.multiplyMatrices(insetM, ec.projectionMatrix); insetCam.projectionMatrixInverse.copy(insetCam.projectionMatrix).invert();
+      const iw = px4(vpW * SKY_INSET * perf.skyInset()), ih = px4(vpH * SKY_INSET * perf.skyInset());
+      fit(skyInsetRT[i], iw, ih); cm.uInSize.value.set(iw, ih); cm.uInRect.value.set(cx, cy, SKY_INSET, SKY_INSET); cm.uInOn.value = 1;
+      renderer.setRenderTarget(skyInsetRT[i]); renderer.render(worldScene, insetCam);
+    }
+    if (portal.visible) {   // the next world's sky, for the inside of the portal
+      const pw = px4(vpW * 0.45), ph = px4(vpH * 0.45);
+      fit(portalRT[i], pw, ph); portalDiscs[i].material.uniforms.uSize.value.set(pw, ph);
+      portalCam.matrixWorld.copy(src.matrixWorld); portalCam.matrixWorldInverse.copy(src.matrixWorldInverse);
+      portalCam.projectionMatrix.copy(src.projectionMatrix); portalCam.projectionMatrixInverse.copy(src.projectionMatrixInverse);
+      portalSky.position.copy(head);
+      renderer.setRenderTarget(portalRT[i]); renderer.render(portalSkyScene, portalCam);
+    }
   }
+  portalDiscs.forEach((m, i) => m.layers.set(inXR ? i + 1 : (i === 0 ? 0 : 7)));
   U.uFold.value = foldN;
   // kaleidoscope: sky + landscape into foldRT per eye, folded later by the composite
   for (let i = 0; i < 2; i++) compMats[i].uniforms.uFoldOn.value = 0;
@@ -701,6 +774,7 @@ function renderBackground() {
   }
   xr.enabled = true;
   renderer.setRenderTarget(prevRT);
+  U.uMtn.value = 1;
   return fold;
 }
 
@@ -712,7 +786,7 @@ function diagSend(kind) {
   if (!diagOn()) return;
   const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
   const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
-  const body = { kind, v: 32, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+  const body = { kind, v: 33, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
     fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
     rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
     q: +perf.res.toFixed(3), detail: +perf.detail().toFixed(2), bgRes: +perf.bgRes().toFixed(2), fov: +perf.fov().toFixed(2), lite: perf.lite(), safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3),
@@ -1013,7 +1087,7 @@ function moveJourney(dt) {
   if (state.chTime > ch.dur - 10 && !portal.userData.active && !state.dive && diveEligible(ch)) startDive(state.chapter + 1);
   if (state.chTime > ch.dur - 8 && !portal.userData.active && !state.dive) openPortalAhead();
   // safety net: never get stuck in a chapter
-  if (state.chTime > ch.dur + 10 && state.tr.phase === 'none') { if (state.chapter >= CHAPTERS.length - 1) finishJourney(); else collapseInto(state.chapter + 1); }
+  if (state.chTime > ch.dur + 10 && state.tr.phase === 'none' && !state.dive) { if (state.chapter >= CHAPTERS.length - 1) finishJourney(); else { portal.userData.active = false; portal.visible = false; switchWorld(state.chapter + 1); } }
 }
 function movePilot(dt) {
   const maxSpeed = 5 * state.speedSetting * (1 + 3 * state.boost);
@@ -1104,7 +1178,8 @@ function updateDive(dt) {
     state.timeTarget = 1 - 0.6 * e;
     if (k >= 1) {
       diveEye.visible = false; d.phase = 'dark'; d.t = 0;
-      applyChapter(d.next); state.timeTarget = 1; pupilMat.uniforms.uFade.value = 1;
+      if (d.next === 'loop') loopJourney(); else applyChapter(d.next);
+      state.timeTarget = 1; pupilMat.uniforms.uFade.value = 1;
       pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 0; pupilMat.uniforms.uSeed.value = Math.random(); pupilMat.uniforms.uCenter.value.set(0, 0);
     }
   } else if (d.phase === 'dark') {
@@ -1144,29 +1219,32 @@ function updateEyes(dt, kick) {
   eyes.instanceColor.needsUpdate = true;
 }
 let flockVis = 1;
-let flockShow = 0;   // the birds keep circling unseen and only appear while you summon them
-function updateFlock(dt, now, kick, summonLocal) {
-  const hl = camera.position;
-  flockShow += ((summonLocal ? 1 : 0) - flockShow) * Math.min(1, dt * (summonLocal ? 4 : 1.5));
+// Right trigger: a stream of light-birds launches from your hand in the direction you point, swoops off
+// into the world leaving trails of light, and fades out a few seconds later.
+let lastLaunch = -9, launchIdx = 0;
+const BIRD_LIFE = 3.2;
+function updateFlock(dt, now, kick, fire) {
+  if (fire && now - lastLaunch > 0.055) {
+    lastLaunch = now;
+    const b = birds[launchIdx = (launchIdx + 1) % BIRDS];
+    b.alive = true; b.age = 0; b.p.copy(fire.pos).addScaledVector(fire.dir, 0.35); b.prev.copy(b.p);   // born just past your hand, not in your face
+    b.v.copy(fire.dir).multiplyScalar(13 + Math.random() * 5).add(tmp.randomDirection().multiplyScalar(2.2));
+    b.w = (Math.random() - 0.5) * 2.4;   // how it curls as it flies
+  }
   birds.forEach((b, i) => {
-    let k, damp;
-    if (summonLocal) {
-      const a = now * 3 * (b.w > 0 ? 1 : -1) + b.ph * TAU, rr = 0.2 + b.h * 0.6;
-      tmp.set(summonLocal.x + Math.cos(a) * rr, summonLocal.y + Math.sin(now * 2 + b.ph * 9) * 0.3, summonLocal.z + Math.sin(a) * rr);
-      k = 7; damp = 2.6;
-    } else {
-      const a = now * b.w + b.ph * TAU;
-      tmp.set(hl.x + Math.cos(a) * b.r, hl.y - 0.6 + b.h * 2.5 + Math.sin(now * 0.7 + b.ph * 6) * 0.8, hl.z + Math.sin(a) * b.r);
-      k = 1.1; damp = 0.9;
-    }
-    tmp.sub(b.p).multiplyScalar(k);
-    tmp.x += Math.sin(now * 1.3 + i) * 1.5; tmp.y += Math.cos(now * 1.1 + i * 2.3) * 1.5; tmp.z += Math.sin(now * 0.9 + i * 1.7) * 1.5;
-    b.v.addScaledVector(tmp, dt).multiplyScalar(1 - damp * dt);
-    const sp = b.v.length(); if (sp > 14) b.v.multiplyScalar(14 / sp);
-    b.p.addScaledVector(b.v, dt);
-    if (sp > 0.01) q4.setFromUnitVectors(FWD, tmp2.copy(b.v).normalize());
-    const sc = Math.max(0.0001, (1 + 0.5 * kick) * flockVis * flockShow);
-    flock.setMatrixAt(i, m4.compose(b.p, q4, s3.set(sc, sc, sc * (1 + sp * 0.06))));
+    if (!b.alive) { flock.setMatrixAt(i, m4.makeScale(0.0001, 0.0001, 0.0001)); return; }
+    b.age += dt;
+    if (b.age > BIRD_LIFE) { b.alive = false; flock.setMatrixAt(i, m4.makeScale(0.0001, 0.0001, 0.0001)); return; }
+    // a gentle swooping curl around the flight direction, and a little lift
+    tmp.crossVectors(b.v, UP).normalize().multiplyScalar(b.w * 6 * Math.sin(b.age * 2.2 + b.ph * 6));
+    b.v.addScaledVector(tmp, dt); b.v.y += dt * 1.2;
+    b.v.multiplyScalar(1 - dt * 0.12);
+    b.prev.copy(b.p); b.p.addScaledVector(b.v, dt);
+    if (b.age > 0.08) trailAdd(b.prev, b.p, now, i % 2);
+    const life = Math.min(1, b.age / 0.15) * Math.min(1, (BIRD_LIFE - b.age) / 0.8);
+    const sp = b.v.length(); q4.setFromUnitVectors(FWD, tmp2.copy(b.v).normalize());
+    const sc = Math.max(0.0001, (0.45 + 1.25 * Math.min(1, b.age / 0.6)) * life * (1 + 0.5 * kick) * flockVis);   // small at your hand, full size as it flies off
+    flock.setMatrixAt(i, m4.compose(b.p, q4, s3.set(sc, sc, sc * (1 + sp * 0.04))));
   });
   flock.instanceMatrix.needsUpdate = true;
 }
@@ -1205,6 +1283,7 @@ function frame() {
   state.melt += (state.meltTarget - state.melt) * Math.min(1, dt * 1.6);
   state.invert += (state.invertTarget - state.invert) * Math.min(1, dt * 0.8);
   state.flash = Math.max(0, state.flash - dt * 1.6);
+  U.uAppear.value = Math.min(1, U.uAppear.value + dt / 1.6);
   state.waveAge += dt;
   dna.lerp(dnaTarget, Math.min(1, dt * 0.6));
   state.hue = (state.hue + dt * (0.004 + state.hueVel * 0.25)) % 1;
@@ -1235,27 +1314,32 @@ function frame() {
   moteMat.uniforms.uCenter.value.copy(head);
   trailMat.uniforms.uNow.value = now;
 
-  let summonLocal = null;
+  let fire = null;
   if (renderer.xr.isPresenting) {
     for (const c of controllers) {
       const hand = c.userData.hand; if (!hand || hand === 'none') continue;
-      if (c.userData.trigger) { paintAt(hand, c.position, now); music.paint[hand] = { x: c.position.x, y: c.position.y }; if (hand === 'right') summonLocal = c.position; }
-      else { lastPaint[hand] = null; music.paint[hand] = null; }
+      if (c.userData.trigger && hand === 'right') {
+        fire = { pos: c.position, dir: fireDir.set(0, 0, -1).applyQuaternion(c.quaternion).normalize() };
+        music.paint[hand] = { x: c.position.x, y: c.position.y };
+      } else music.paint[hand] = null;
     }
   } else if (state.started && keys.has('KeyF')) {
-    const local = rig.worldToLocal(mouseWorld(1.8));
-    paintAt('right', local, now); music.paint.right = { x: local.x, y: local.y }; summonLocal = local;
-  } else { lastPaint.right = null; music.paint.right = null; }
+    const a = rig.worldToLocal(mouseWorld(1.2)), b = rig.worldToLocal(mouseWorld(10));
+    fire = { pos: a, dir: fireDir.copy(b).sub(a).normalize() }; music.paint.right = { x: a.x, y: a.y };
+  } else music.paint.right = null;
 
   flockVis = Math.max(0.0001, magic);
-  if (state.started) { updateEyes(dt, kick); updateFlock(dt * state.timeScale, now, kick, summonLocal); updatePortal(dt); }
+  if (state.started) { updateEyes(dt, kick); updateFlock(dt * state.timeScale, now, kick, fire); updatePortal(dt); }
 
-  sky.position.copy(head); lobbyBg.position.copy(head);
+  sky.position.copy(head); lobbyBg.position.copy(head); stars.position.copy(head);
+  { const isVoid = s => (s === 0 ? 1 : 0); starMat.uniforms.uVis.value = meshWorlds && CHAPTERS[state.chapter] && !CHAPTERS[state.chapter].reality ? isVoid(U.uSky.value) * (1 - U.uSkyMix.value) + isVoid(U.uSky2.value) * U.uSkyMix.value : 0;
+    starMat.uniforms.uPx.value = renderer.xr.isPresenting ? 1.3 : 1; stars.visible = starMat.uniforms.uVis.value > 0.01 && sky.visible; }
   vignetteMat.uniforms.uAmt.value = renderer.xr.isPresenting && state.comfort ? THREE.MathUtils.clamp((state.curSpeed + (CHAPTERS[state.chapter].reality ? state.rideSpeed * 1.5 : 0) - 2.5) / 9, 0, 0.75) : 0;
   vignette.visible = vignetteMat.uniforms.uAmt.value > 0.002;   // a full-screen layer: only draw it when it shows
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
+  worlds.warm(renderer);   // upload freshly built meshes a couple at a time, never all at once
   let folded;
   { const h = diagBegin('world'); folded = renderBackground(); diagEnd(h); }
   worlds.update(camera, head, !folded && meshWorlds && sky.visible && !state.passthrough);   // (when folded, it was drawn into the fold texture)
@@ -1265,4 +1349,4 @@ function frame() {
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, backToMenu, finishJourney, get flockShow() { return flockShow; }, worlds, renderBackground, setMeshWorlds: v => (meshWorlds = v), get perfInfo() { return { q: perf.res, detail: perf.detail(), bgRes: perf.bgRes() }; }, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, backToMenu, finishJourney, birds, switchWorld, openPortalAhead, portal, loopJourney, worlds, renderBackground, setMeshWorlds: v => (meshWorlds = v), get perfInfo() { return { q: perf.res, detail: perf.detail(), bgRes: perf.bgRes() }; }, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };

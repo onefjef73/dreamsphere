@@ -24,6 +24,7 @@ export const UNI = /* glsl */`
   uniform float uBgOnly;   // 1 = sky only (VR/background pass): the landscape is drawn as real 3D geometry
   uniform vec3 uHead;      // head position (deformation centre shared by both eyes)
   uniform float uLite;     // 1 = headset struggling: cheaper surface patterns
+  uniform float uMtn;      // 0 = leave the ocean's distant mountains out (they're real geometry, drawn sharp)
 `;
 
 // Every helper the worlds share: palettes, noise, skies, the world shapes, the ocean, materials, the final grade.
@@ -83,7 +84,7 @@ export const COMMON = /* glsl */`
     float n = fbm(d*3.0 + vec3(uTime*0.02));
     vec3 c = dpal(n*1.4 + d.y*0.3 + uHue) * pow(n, 2.5) * 0.9;
     float st = pow(hash(floor(d*280.0)), 60.0) * 2.5;
-    return c + vec3(st);
+    return c + vec3(st)*(1.0 - uBgOnly);   // (stars are real points of light when the sky is a background)
   }
   // hypnotic spiral around the direction of travel
   vec3 skySpiral(vec3 d){
@@ -446,7 +447,7 @@ export const COMMON = /* glsl */`
     }
     float az = atan(rd.x, -rd.z);
     float m = 0.012 + 0.03*smoothstep(0.35, 0.7, fbm(vec3(az*2.2, 3.0, 1.0)));
-    if(rd.y > -0.002 && rd.y < m) col = mix(col, vec3(0.32, 0.26, 0.36), 0.9);
+    if(uMtn > 0.5 && rd.y > -0.002 && rd.y < m) col = mix(col, vec3(0.32, 0.26, 0.36), 0.9);
     for(int i=0;i<3;i++){
       vec3 s2 = sun; s2.xz = rot(float(i + 1)*1.9 + b*uTime*0.02) * s2.xz; s2.y += 0.15*float(i);
       s2 = normalize(s2);
