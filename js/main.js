@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=29';
-import * as SH from './shaders.js?v=29';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=30';
+import * as SH from './shaders.js?v=30';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -356,6 +356,7 @@ function updateCollapse(dt) {
     if (tr.c >= 1) {
       tr.c = 1; tr.phase = 'out';
       if (tr.onSwitch) tr.onSwitch(); else applyChapter(tr.next);
+      if (state.tr !== tr) return;   // the switch went back to the start screen
       state.flash = 0.15; state.waveAge = 0; headWorld(head); U.uWaveOrigin.value.copy(head);
       for (const b of birds) b.v.add(tmp.randomDirection().multiplyScalar(5));
       for (const e of eyeData) e.blink = 1;
@@ -369,12 +370,7 @@ function updateCollapse(dt) {
   U.uCollapseKind.value = tr.kind;
 }
 function finishJourney() {
-  collapseInto(0, () => {
-    state.mode = 'pilot';
-    CHAPTERS = [makeChapter(pick(FAMILIES), 0.4)];
-    applyChapter(0);
-    showMessage('Welcome back', 'keep flying · left stick');
-  });
+  collapseInto(0, () => backToMenu());
 }
 function updatePortal(dt) {
   if (!portal.userData.active) return;
@@ -445,7 +441,7 @@ let lastHappening = '';
 function eyeLevel(ch) { return state.eyeMode === 'off' ? 0 : state.eyeMode === 'lots' ? ch.eyes : (ch.eyesSome ?? ch.eyes * 0.3); }
 function toggleEyes() { state.eyesHidden = !state.eyesHidden; state.flash = Math.max(state.flash, 0.15); }
 function happen() {
-  const name = pick(HAPPENING_NAMES.filter(n => n !== lastHappening));
+  const name = pick(HAPPENING_NAMES.filter(n => n !== lastHappening && n !== 'swarm'));
   lastHappening = name; HAPPENINGS[name]();
 }
 
@@ -487,6 +483,11 @@ function processInputSources(sources) {
     if (src.handedness === 'left') { input.lx = x; input.ly = y; } else if (src.handedness === 'right') { input.rx = x; input.ry = y; }
     if (!src.hand && gp.buttons[1] && gp.buttons[1].pressed) boost = true;
     const key = src.handedness + (src.hand ? '-hand' : ''), prev = prevButtons.get(key) || [];
+    if (src.handedness === 'left' && !src.hand) {   // hold the left stick down for a second: back to the start screen
+      const down = !!(gp.buttons[3] && gp.buttons[3].pressed), now = performance.now();
+      if (down && state.started) { if (!stickHold.at) stickHold.at = now; else if (!stickHold.fired && now - stickHold.at > 900) { stickHold.fired = true; backToMenu(); } }
+      if (!down) { stickHold.at = 0; stickHold.fired = false; }
+    }
     const pressed = i => gp.buttons[i] && gp.buttons[i].pressed && !prev[i];
     const buzz = () => { try { const h = gp.hapticActuators && gp.hapticActuators[0]; if (h && h.pulse) { const p = h.pulse(0.7, 70); if (p && p.catch) p.catch(() => {}); } } catch (e) {} };
     if (!state.started) { prevButtons.set(key, Array.from(gp.buttons, b => b.pressed)); continue; }
@@ -513,6 +514,7 @@ renderer.domElement.addEventListener('pointermove', e => {
 renderer.domElement.addEventListener('pointerup', () => (drag = null));
 function mouseWorld(dist) { raycaster.setFromCamera(mouse, camera); return raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, dist); }
 addEventListener('keydown', e => {
+  if (e.code === 'Escape' && state.started && !renderer.xr.isPresenting) { backToMenu(); return; }
   if (e.repeat || !state.started) return;
   keys.add(e.code);
   if (e.code === 'Digit1') shockwave(mouseWorld(3));
@@ -601,7 +603,7 @@ function begin() {
   overlay.classList.add('hidden'); state.started = true; if (document.activeElement) document.activeElement.blur();
   CHAPTERS = makeJourney(); PATH.amp = PATH.bob = 1; PATH.lift = 0; cancelDive();
   state.s = 0; state.yawOffset = 0; state.heading = 0; rig.position.set(0, 0, 0); state.vel.set(0, 0, 0); state.timers = [];
-  portal.userData.active = false; portal.visible = false;
+  portal.userData.active = false; portal.visible = false; state.tr = { phase: 'none', c: 0, kind: 0, next: 0 }; U.uCollapse.value = 0;
   applyChapter(0); music.start();
 }
 // =====================================================================
@@ -674,7 +676,7 @@ function diagSend(kind) {
   if (!diagOn()) return;
   const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
   const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
-  const body = { kind, v: 29, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+  const body = { kind, v: 30, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
     fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
     rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
     res: +perf.res.toFixed(3), resP: +perf.resP().toFixed(3), level: perf.level, safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3), quality: state.quality,
@@ -841,6 +843,14 @@ function refreshMenu() { drawVRMenu(); menuTex.needsUpdate = true; }
 function showVRMenu() { menuHover = [null, null]; refreshMenu(); enterLobby(); menuMesh.visible = true; menuPlaceIn = 8; }
 function hideVRMenu() { if (menuMesh.visible) leaveLobby(); menuMesh.visible = false; lasers.forEach(l => (l.visible = false)); cursors.forEach(m => (m.visible = false)); }
 function startFromVRMenu() { hideVRMenu(); readOptions(); begin(); }
+// Back to the start screen: at the end of the journey, by holding the left stick down, or Esc on a flat screen.
+function backToMenu() {
+  state.started = false; state.tr = { phase: 'none', c: 0, kind: 0, next: 0 }; U.uCollapse.value = 0;
+  cancelDive(); portal.userData.active = false; portal.visible = false;
+  music.stop();
+  if (renderer.xr.isPresenting) showVRMenu(); else overlay.classList.remove('hidden');
+}
+const stickHold = { at: 0, fired: false };
 function placeVRMenu() {   // in front of wherever you're looking, upright, a touch below eye level
   headWorld(head); const f = headForward(tmp3); f.y = 0;
   if (f.lengthSq() < 1e-4) f.set(0, 0, -1); f.normalize();
@@ -1100,8 +1110,10 @@ function updateEyes(dt, kick) {
   eyes.instanceColor.needsUpdate = true;
 }
 let flockVis = 1;
+let flockShow = 0;   // the birds keep circling unseen and only appear while you summon them
 function updateFlock(dt, now, kick, summonLocal) {
   const hl = camera.position;
+  flockShow += ((summonLocal ? 1 : 0) - flockShow) * Math.min(1, dt * (summonLocal ? 4 : 1.5));
   birds.forEach((b, i) => {
     let k, damp;
     if (summonLocal) {
@@ -1119,7 +1131,7 @@ function updateFlock(dt, now, kick, summonLocal) {
     const sp = b.v.length(); if (sp > 14) b.v.multiplyScalar(14 / sp);
     b.p.addScaledVector(b.v, dt);
     if (sp > 0.01) q4.setFromUnitVectors(FWD, tmp2.copy(b.v).normalize());
-    const sc = (1 + 0.5 * kick) * flockVis;
+    const sc = Math.max(0.0001, (1 + 0.5 * kick) * flockVis * flockShow);
     flock.setMatrixAt(i, m4.compose(b.p, q4, s3.set(sc, sc, sc * (1 + sp * 0.06))));
   });
   flock.instanceMatrix.needsUpdate = true;
@@ -1216,4 +1228,4 @@ function frame() {
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, renderEyeWorld, insetRT, insetCam, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, renderWorldXR, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, backToMenu, finishJourney, get flockShow() { return flockShow; }, renderEyeWorld, insetRT, insetCam, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, renderWorldXR, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
