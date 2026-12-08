@@ -12,8 +12,7 @@ export const worldVert = /* glsl */`
     gl_Position = projectionMatrix * viewMatrix * wp;
   }`;
 
-export const worldFrag = /* glsl */`
-  precision highp float;
+export const UNI = /* glsl */`
   uniform float uTime, uIntensity, uHue, uKickAge, uPulse, uBubble, uFlash, uMelt, uCorridor, uPathOn, uWaveAge, uSkyMix, uInvert, uBend, uCollapse, uShadows, uScale, uFar, uFog, uPathAmp, uPathBob, uPathLift, uChamber;
   uniform vec3 uWaveOrigin, uKAxis;
   uniform vec2 uSwell;
@@ -21,9 +20,14 @@ export const worldFrag = /* glsl */`
   uniform int uW, uSky, uSky2, uFold, uSteps, uCollapseKind;
   uniform float uPix;      // angular size of one pixel of this render (tan units); 0 = unknown (flat screen)
   uniform vec4 uSkipRect;  // VR periphery pass: pixels the sharp inset fully covers, skipped
-  varying vec3 vWorld;
   #define TAU 6.2831853
+  uniform float uBgOnly;   // 1 = sky only (VR/background pass): the landscape is drawn as real 3D geometry
+  uniform vec3 uHead;      // head position (deformation centre shared by both eyes)
+  uniform float uLite;     // 1 = headset struggling: cheaper surface patterns
+`;
 
+// Every helper the worlds share: palettes, noise, skies, the world shapes, the ocean, materials, the final grade.
+export const COMMON = /* glsl */`
   mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
   vec3 pal(float t, vec3 a, vec3 b, vec3 c, vec3 d){ return a + b*cos(TAU*(c*t + d)); }
   vec3 rainbow(float t){ return 0.5 + 0.5*cos(TAU*(t + vec3(0.0, 0.33, 0.67))); }
@@ -537,6 +541,7 @@ export const worldFrag = /* glsl */`
   }
 
   struct Mat { vec3 alb; float rough; float metal; float sss; vec3 emit; };
+  float fbmL(vec3 p){ return uLite > 0.5 ? noise(p)*0.85 + 0.07 : fbm(p); }
   Mat material(vec3 q, vec3 n, float f, float ndv){
     Mat m; m.alb = vec3(0.8); m.rough = 0.4; m.metal = 0.0; m.sss = 0.0; m.emit = vec3(0.0);
     float k = kick();
@@ -545,7 +550,7 @@ export const worldFrag = /* glsl */`
       m.alb = mix(vec3(0.9, 0.88, 0.94), lin(dpal(f)), 0.68); m.rough = 0.1; m.sss = 0.3;
       m.emit = lin(rainbow(ndv*2.0 + f*3.0))*pow(1.0 - ndv, 3.0)*(0.4 + 1.5*k);
     } else if(uW == 1){ // translucent coral
-      float v = fbm(q*1.5);
+      float v = fbmL(q*1.5);
       m.alb = lin(dpal(f + v*0.3))*0.9; m.rough = 0.45; m.sss = 0.8;
       m.emit = acc*smoothstep(0.58, 0.8, v)*(0.6 + 2.5*k);
     } else if(uW == 2){ // chrome tunnel with light bands
@@ -553,30 +558,67 @@ export const worldFrag = /* glsl */`
       m.emit = acc*pow(0.5 + 0.5*sin(q.z*1.4 - uTime*3.0), 30.0)*3.5;
     } else if(uW == 3){ // gold mandelbox
       m.alb = mix(vec3(1.0, 0.72, 0.32), lin(dpal(f)), 0.25); m.metal = 1.0; m.rough = 0.26;
-      m.emit = acc*smoothstep(0.62, 0.9, fbm(q*0.8))*(0.5 + 3.0*k);
+      m.emit = acc*smoothstep(0.62, 0.9, fbmL(q*0.8))*(0.5 + 3.0*k);
     } else if(uW == 4){ // glowing organic forest
       m.alb = lin(dpal(f + 0.15))*0.7; m.rough = 0.5; m.sss = 0.9;
       m.emit = acc*smoothstep(0.62, 0.72, noise(q*2.5))*(1.5 + 3.0*k);
     } else if(uW == 5){ // veined marble cathedral
-      float v = fbm(q*0.7 + vec3(0.0, uTime*0.02, 0.0));
+      float v = fbmL(q*0.7 + vec3(0.0, uTime*0.02, 0.0));
       m.alb = mix(vec3(0.5, 0.48, 0.46), lin(dpal(f + v*0.4)), 0.45)*(0.6 + 0.4*v); m.rough = 0.18;
       m.emit = acc*smoothstep(0.03, 0.0, abs(v - 0.5))*(2.0 + 4.0*k);
     } else if(uW == 6){ // black glass foam
       m.alb = vec3(0.015); m.rough = 0.05;
       m.emit = lin(rainbow(ndv*1.5 + f*2.0))*pow(1.0 - ndv, 4.0)*1.4;
     } else if(uW == 7){ // sandstone canyon
-      float strata = 0.5 + 0.5*sin(q.y*1.7 + fbm(q*0.3)*4.0);
+      float strata = 0.5 + 0.5*sin(q.y*1.7 + fbmL(q*0.3)*4.0);
       m.alb = mix(lin(dpal(f*0.5 + 0.05)), vec3(0.42, 0.18, 0.08), 0.5)*(0.45 + 0.55*strata); m.rough = 0.7;
       m.emit = acc*pow(strata, 40.0)*1.6;
     } else if(uW == 8){ // wet flesh
       m.alb = mix(vec3(0.5, 0.06, 0.08), lin(dpal(f))*0.6, 0.3); m.rough = 0.2; m.sss = 1.0;
-      m.emit = acc*smoothstep(0.04, 0.0, abs(fbm(q*1.2) - 0.5))*(1.0 + 3.0*k) + vec3(0.3, 0.02, 0.04)*pow(1.0 - ndv, 2.0);
+      m.emit = acc*smoothstep(0.04, 0.0, abs(fbmL(q*1.2) - 0.5))*(1.0 + 3.0*k) + vec3(0.3, 0.02, 0.04)*pow(1.0 - ndv, 2.0);
     } else {            // plaster staircases with light lines
       m.alb = mix(vec3(0.7, 0.68, 0.66), lin(dpal(f + q.y*0.05)), 0.45); m.rough = 0.45;
       m.emit = acc*pow(0.5 + 0.5*sin(q.y*6.0 - uTime*2.0), 40.0)*2.2;
     }
     return m;
   }
+  // the grade every world shares: collapse tint, the bridge between worlds, invert, tone map, flash
+  vec3 finishCol(vec3 col, vec3 rdView, float expo){
+    float c = uCollapse;
+    col = mix(col, lin(dpal(dot(col, vec3(0.33))*2.0 + uTime*0.2 + c*3.0))*1.8, c*c*0.6);
+    // the bridge between worlds: at the peak everything melts into the same flowing field of light,
+    // so the swap from one world to the next happens where both look identical
+    float bridge = smoothstep(0.72, 0.97, c);
+    if(bridge > 0.0){
+      vec2 sp = vec2(atan(rdView.x, -rdView.z), rdView.y);   // independent of each world's kaleidoscope
+      float flow = sin(sp.x*3.0 + uTime*0.8) + sin(sp.y*4.0 - uTime*0.6) + sin((sp.x + sp.y)*2.0 + uTime*0.5);
+      vec3 field = lin(rainbow(uHue + flow*0.12 + uTime*0.05)*0.85 + 0.1)*1.4;   // world-independent palette: no jump at the swap
+      col = mix(col, field, bridge);
+    }
+    vec3 ci = clamp(col, 0.0, 1.0);
+    col = mix(col, (vec3(1.0) - ci.gbr)*1.1, uInvert);
+    col = aces(col*expo*uIntensity);
+    col = pow(col, vec3(1.0/2.2));
+    col = mix(col, vec3(1.0, 0.95, 1.0), uFlash*0.55);
+    return col;
+  }
+  // the ocean world's sky alone (the water and columns are real geometry): cracks, extra suns, colour leaking
+  vec3 realitySky(vec3 rd){
+    rd = collapseDir(rd);
+    if(uMelt > 0.001){
+      rd.xz = rot(uMelt*0.7*sin(rd.y*5.0 + uTime*0.7)) * rd.xz;
+      rd.y += uMelt*0.14*sin(atan(rd.x, -rd.z)*3.0 + uTime*0.9);
+      rd = normalize(rd);
+    }
+    vec3 col = skyReal(rd);
+    float cell, ck = skyCracks(rd, cell);
+    if(ck > 0.0) col = mix(col, dpal(cell + uTime*0.15 + uHue)*3.5 + vec3(0.4)*ck*ck, ck);
+    float lum = dot(col, vec3(0.3, 0.59, 0.11));
+    return mix(col, dpal(lum*1.6 + uTime*0.03 + uHue)*(lum*1.5 + 0.1), smoothstep(0.6, 0.95, uBend));
+  }
+`;
+
+export const worldFrag = '  precision highp float;\n' + UNI + '  varying vec3 vWorld;\n' + COMMON + /* glsl */`
   float calcAO(vec3 p, vec3 n){
     float o = 0.0, s = 1.0;
     for(int i=0;i<5;i++){ float h = 0.04 + 0.2*float(i); o += (h - map(p + n*h))*s; s *= 0.7; }
@@ -657,24 +699,15 @@ export const worldFrag = /* glsl */`
       rd = normalize(r*cos(a)*l + u*sin(a)*l + f*dot(rd, f));
     }
     vec3 col; float expo;
-    if(uW == 10){ col = lin(reality(ro, rd)); expo = 1.45; }
-    else { col = fractalWorld(ro, rd); expo = 1.3; }
-    float c = uCollapse;
-    col = mix(col, lin(dpal(dot(col, vec3(0.33))*2.0 + uTime*0.2 + c*3.0))*1.8, c*c*0.6);
-    // the bridge between worlds: at the peak everything melts into the same flowing field of light,
-    // so the swap from one world to the next happens where both look identical
-    float bridge = smoothstep(0.72, 0.97, c);
-    if(bridge > 0.0){
-      vec2 sp = vec2(atan(rdView.x, -rdView.z), rdView.y);   // independent of each world's kaleidoscope
-      float flow = sin(sp.x*3.0 + uTime*0.8) + sin(sp.y*4.0 - uTime*0.6) + sin((sp.x + sp.y)*2.0 + uTime*0.5);
-      vec3 field = lin(rainbow(uHue + flow*0.12 + uTime*0.05)*0.85 + 0.1)*1.4;   // world-independent palette: no jump at the swap
-      col = mix(col, field, bridge);
+    if(uW == 10){
+      if(uBgOnly > 0.5){ col = lin(realitySky(rd)); }
+      else col = lin(reality(ro, rd));
+      expo = 1.45;
+    } else {
+      col = uBgOnly > 0.5 ? lin(sky(collapseDir(rd))) : fractalWorld(ro, rd);
+      expo = 1.3;
     }
-    vec3 ci = clamp(col, 0.0, 1.0);
-    col = mix(col, (vec3(1.0) - ci.gbr)*1.1, uInvert);
-    col = aces(col*expo*uIntensity);
-    col = pow(col, vec3(1.0/2.2));
-    col = mix(col, vec3(1.0, 0.95, 1.0), uFlash*0.55);
+    col = finishCol(col, rdView, expo);
     col += (hash(vec3(gl_FragCoord.xy, fract(uTime)*91.0)) - 0.5)/255.0;   // dither away banding
     gl_FragColor = vec4(col, 1.0);
   }`;
@@ -871,12 +904,14 @@ export const vignetteFrag = /* glsl */`
 // then laid back into each eye with a sharp Catmull-Rom upscale.
 // ---------------------------------------------------------------------------
 export const compositeVert = /* glsl */`
-  varying vec4 vClip;
-  void main(){ vClip = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = vClip; }`;
+  varying vec4 vClip; varying vec3 vWorldC;
+  void main(){ vWorldC = (modelMatrix * vec4(position, 1.0)).xyz; vClip = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = vClip; }`;
 export const compositeFrag = /* glsl */`
   precision highp float;
   uniform sampler2D tWorld, tInset; uniform vec2 uSize, uInSize; uniform vec4 uInRect; uniform float uInOn;
-  varying vec4 vClip;
+  // kaleidoscope: the world (sky + geometry) was drawn into tFold with uVP; fold each view direction into it
+  uniform sampler2D tFold; uniform mat4 uVP; uniform float uFoldOn, uTime; uniform int uFold; uniform vec3 uKAxis;
+  varying vec4 vClip; varying vec3 vWorldC;
   vec3 cr(sampler2D tex, vec2 uv, vec2 size){   // Catmull-Rom upscale in 5 bilinear taps
     vec2 sp = uv * size, t1 = floor(sp - 0.5) + 0.5, f = sp - t1;
     vec2 w0 = f*(-0.5 + f*(1.0 - 0.5*f)), w1 = 1.0 + f*f*(-2.5 + 1.5*f), w2 = f*(0.5 + f*(2.0 - 1.5*f)), w3 = f*f*(-0.5 + 0.5*f);
@@ -887,6 +922,18 @@ export const compositeFrag = /* glsl */`
     return c / (w12.x*w0.y + w0.x*w12.y + w12.x*w12.y + w3.x*w12.y + w12.x*w3.y);
   }
   void main(){
+    if(uFoldOn > 0.5){
+      vec3 rd = normalize(vWorldC - cameraPosition);
+      vec3 f = uKAxis, r = normalize(cross(f, vec3(0.0, 1.0, 0.0))), u = cross(r, f);
+      vec2 qq = vec2(dot(rd, r), dot(rd, u));
+      float seg = 6.2831853/float(uFold), a = atan(qq.y, qq.x), l = length(qq);
+      a = abs(mod(a + uTime*0.06, seg) - seg*0.5) - seg*0.25;
+      rd = normalize(r*cos(a)*l + u*sin(a)*l + f*dot(rd, f));
+      vec4 cl = uVP * vec4(cameraPosition + rd*20.0, 1.0);
+      vec2 uv = clamp(cl.xy/cl.w*0.5 + 0.5, 0.0, 1.0);
+      gl_FragColor = vec4(texture2D(tFold, uv).rgb, 1.0);
+      return;
+    }
     vec2 ndc = vClip.xy / vClip.w;
     float k = 0.0; vec2 q = vec2(0.0);
     if(uInOn > 0.5){ q = (ndc - uInRect.xy) / uInRect.zw; k = smoothstep(0.0, 0.18, 1.0 - max(abs(q.x), abs(q.y))); }

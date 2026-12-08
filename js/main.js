@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=30';
-import * as SH from './shaders.js?v=30';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=31';
+import * as SH from './shaders.js?v=31';
+import { createWorlds } from './worlds.js?v=31';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -54,12 +55,13 @@ function makeChapter(fam, energy) {
     eyes: fam.w === 4 ? 1 : (Math.random() < 0.25 ? rand(0.4, 0.8) : rand(0, 0.2)),            // "Lots"
     eyesSome: fam.w === 4 ? 0.5 : (Math.random() < 0.15 ? rand(0.08, 0.2) : 0),                 // "Some" (default)
     style: styleFor(energy), root: 44 + Math.floor(Math.random() * 12), scale: pick(SCALE_NAMES),
+    dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)],
   };
 }
 function makeJourney() {
   let fams = shuffle(FAMILIES);
   while (fams.length < ARC.length) fams = fams.concat(shuffle(FAMILIES));
-  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 6, dur: 40, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian' };
+  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 6, dur: 40, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian', dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)] };
   return [reality, ...ARC.map((e, i) => makeChapter(fams[i], e))];
 }
 let CHAPTERS = makeJourney();
@@ -81,7 +83,7 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const rig = new THREE.Group();
 scene.add(rig);
-const camera = new THREE.PerspectiveCamera(80, innerWidth / innerHeight, 0.05, 300);
+const camera = new THREE.PerspectiveCamera(80, innerWidth / innerHeight, 0.05, 900);
 camera.position.set(0, 1.6, 0);
 rig.add(camera);
 
@@ -108,6 +110,7 @@ const U = {
   uW: { value: 0 }, uSky: { value: 1 }, uSky2: { value: 1 }, uSkyMix: { value: 0 }, uInvert: { value: 0 },
   uFold: { value: 0 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uPathAmp: { value: 1 }, uPathBob: { value: 1 }, uPathLift: { value: 0 }, uChamber: { value: 0 }, uKAxis: { value: new THREE.Vector3(0, 0, -1) }, uSwell: { value: new THREE.Vector2(0, 0) }, uSteps: { value: 64 }, uBend: { value: 0 }, uCollapse: { value: 0 }, uCollapseKind: { value: 0 }, uShadows: { value: 0 },
   uPix: { value: 0 }, uSkipRect: { value: new THREE.Vector4(-1, -1, -1, -1) },
+  uLite: { value: 0 }, uBgOnly: { value: 1 }, uHead: { value: new THREE.Vector3(0, 1.6, 0) }, tBg0: { value: null }, tBg1: { value: null }, uBgInfo: { value: new THREE.Vector3(1, 1, 1) },
 };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(40, 64, 32),
   new THREE.ShaderMaterial({ uniforms: U, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthWrite: false }));
@@ -290,7 +293,8 @@ function applyChapter(idx) {
   state.chapter = idx; state.chTime = 0; state.sinceAutoPortal = 0; state.nextEvent = rand(10, 18);
   U.uW.value = ch.world; U.uSky.value = ch.sky; state.skyMix = 0; state.skyFading = false;
   const sp = SPACE[ch.world]; U.uScale.value = sp.scale; U.uFar.value = sp.far; U.uFog.value = sp.fog; state.corridorTarget = sp.corridor; U.uChamber.value = sp.chamber;
-  dna.set(rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)); dnaTarget.copy(dna);
+  dna.set(...(ch.dna || [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)])); dnaTarget.copy(dna);
+  worlds.setWorld(ch);
   state.fold = ch.fold; state.meltBase = state.meltTarget = ch.melt; state.eyesBase = state.eyes = eyeLevel(ch);
   state.invertTarget = 0; state.timeTarget = 1; music.slow(false); state.bend = 0; state.bendBoost = 0; state.boostSmooth = 0; state.swellRide = 0; state.rideSpeed = 0; state.beatsDone = new Set(); U.uSwell.value.set(0, 0);
   for (const e of eyeData) e.alive = false;
@@ -553,20 +557,28 @@ function readOptions() {
   state.mode = radio('mode'); state.speedSetting = parseFloat(radio('speed'));
   state.comfort = radio('comfort') === 'on'; state.quality = radio('quality');
   state.eyeMode = radio('eyes'); state.eyesHidden = false;
-  perf.level = 0; perf.grace = 1.5; perf.lvlLock = 0; applyPerf();
+  perf.level = 0; perf.grace = 1.5; applyPerf();
 }
 
-// Frame-rate guard. In VR the fractal world has its own resolution (perf.res, a fraction of the eye resolution):
-// it drops fast when frames run late and creeps back up while they're on time, so the world is always as sharp
-// as this headset can hold right now. Ray steps are only cut if the resolution is already at its floor.
-const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, t: 0, grace: 0, rate: 72, res: 0.6, safe: 0.4, ceil: 1, failAt: -99, lvlAt: -99, lvlLock: 0 };
+// Frame-rate guard. One quality dial (perf.res, 0..1) that drops fast when frames run late and creeps back up
+// while they're on time. The lower half trades away geometry detail (how far out the fine meshes reach),
+// the upper half the sky's resolution. The landscape itself is always drawn at full headset resolution.
+const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, t: 0, grace: 0, rate: 72, res: 0.6, safe: 0.3, ceil: 1, failAt: -99 };
 const PERF_STEPS = { smooth: [64, 52, 42, 34], sharp: [90, 72, 56, 42] };
-const RES = { min: 0.4, max: 1 };   // of the sharp centre inset; the periphery runs at about half
-perf.resP = () => Math.min(0.6, Math.max(0.25, perf.res * 0.5));
+const RES = { min: 0, max: 1 };
+// From the top of the dial down: sky resolution, then how far fine geometry reaches, then the Quest's own
+// edge blur (soft, not blocky, on clean geometry), then simpler surface patterns as the very last step.
+const clamp01 = x => Math.min(1, Math.max(0, x));
+perf.bgRes = () => 0.3 + 0.36 * clamp01((perf.res - 0.6) / 0.4);
+perf.detail = () => 0.5 + 0.5 * clamp01((perf.res - 0.15) / 0.45);
+perf.fov = () => clamp01(1 - perf.res / 0.3) * 0.9;
+perf.lite = () => (perf.res < 0.08 ? 1 : 0);
 function applyPerf() {
   const q = state.quality === 'sharp' ? 'sharp' : 'smooth';
   U.uSteps.value = PERF_STEPS[q][perf.level];
   U.uShadows.value = state.quality === 'sharp' && perf.level === 0 ? 1 : 0;
+  U.uLite.value = perf.lite();
+  if (renderer.xr.isPresenting) renderer.xr.setFoveation(perf.fov());
 }
 function perfWatch(rawDt) {
   if (!renderer.xr.isPresenting || state.paused || !state.started || rawDt <= 0 || rawDt > 0.2) return;
@@ -576,18 +588,16 @@ function perfWatch(rawDt) {
   perf.avg += (rawDt - perf.avg) * 0.15;
   if (perf.avg > budget * 1.1) { perf.slow += rawDt; perf.good = 0; } else { perf.good += rawDt; perf.slow = 0; }
   if (perf.slow > 0.25) {
-    if (perf.t - perf.lvlAt < 5) perf.lvlLock = perf.t + 30;              // restoring ray steps didn't hold: leave them alone for a while
     if (perf.res > RES.min + 0.001) {
-      perf.ceil = Math.min(perf.ceil, perf.res * 0.98); perf.failAt = perf.t;
-      perf.res = perf.res > perf.safe + 0.001 ? perf.safe : Math.max(RES.min, perf.res * 0.85);   // a step up that failed goes straight back to the last level that held
+      perf.ceil = Math.min(perf.ceil, perf.res - 0.02); perf.failAt = perf.t;
+      perf.res = perf.res > perf.safe + 0.001 ? perf.safe : Math.max(RES.min, perf.res - 0.12);   // a step up that failed goes straight back to the last level that held
       perf.safe = Math.min(perf.safe, perf.res);
+      applyPerf();
     }
-    else if (perf.level < 3) { perf.level++; applyPerf(); }
     perf.slow = perf.good = 0; perf.grace = 0.4;
   } else if (perf.good > 2.5) {
     perf.safe = perf.res;   // held for 2.5 s
-    if (perf.level > 0 && perf.t > perf.lvlLock) { perf.level--; perf.lvlAt = perf.t; applyPerf(); }
-    else if (perf.res < Math.min(RES.max, perf.ceil) - 0.001) perf.res = Math.min(RES.max, perf.ceil, perf.res * 1.06);
+    if (perf.res < Math.min(RES.max, perf.ceil) - 0.001) { perf.res = Math.min(RES.max, perf.ceil, perf.res + 0.04); applyPerf(); }
     perf.good = 0; perf.grace = 0.3;
   }
 }
@@ -604,68 +614,94 @@ function begin() {
   CHAPTERS = makeJourney(); PATH.amp = PATH.bob = 1; PATH.lift = 0; cancelDive();
   state.s = 0; state.yawOffset = 0; state.heading = 0; rig.position.set(0, 0, 0); state.vel.set(0, 0, 0); state.timers = [];
   portal.userData.active = false; portal.visible = false; state.tr = { phase: 'none', c: 0, kind: 0, next: 0 }; U.uCollapse.value = 0;
+  worlds.prepare(CHAPTERS);   // start building the fractal worlds' geometry now
   applyChapter(0); music.start();
 }
 // =====================================================================
-// VR world rendering, foveated. The fractal world is far too heavy to raymarch at full headset resolution,
-// so each eye gets two renders: a sharp INSET covering the centre ~55° of view (where you look) at perf.res,
-// and a softer PERIPHERY for the whole view at about half that, blended together smoothly (no blocks, no seam).
-// Everything else (eyes, birds, trails, the menu) is drawn at full eye resolution on top.
+// Rendering. The landscapes are real 3D geometry (worlds.js), drawn at full headset resolution.
+// Behind them, the sky is rendered per eye into a small texture by the original world shader in sky-only
+// mode, laid in with a smooth upscale; the landscape's distance haze samples that same texture.
 // =====================================================================
-const INSET = 0.42;   // half-size of the sharp inset in each eye's NDC (about ±27° of view: where your eyes actually look)
 const worldScene = new THREE.Scene();
 const worldMeshXR = new THREE.Mesh(sky.geometry, sky.material); worldMeshXR.frustumCulled = false; worldScene.add(worldMeshXR);
 const mkRT = () => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
-const worldRT = [mkRT(), mkRT()], insetRT = [mkRT(), mkRT()];
+const worldRT = [mkRT(), mkRT()];
 const mkCam = () => { const c = new THREE.PerspectiveCamera(); c.matrixAutoUpdate = false; c.matrixWorldAutoUpdate = false; return c; };
-const eyeCam = [mkCam(), mkCam()], insetCam = [mkCam(), mkCam()];
+const eyeCam = [mkCam(), mkCam()];
 const compMats = [0, 1].map(i => new THREE.ShaderMaterial({
   uniforms: { tWorld: { value: worldRT[i].texture }, uSize: { value: new THREE.Vector2(64, 64) },
-              tInset: { value: insetRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) }, uInRect: { value: new THREE.Vector4(0, 0, INSET, INSET) }, uInOn: { value: 0 } },
+              tInset: { value: worldRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) }, uInRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uInOn: { value: 0 },
+              tFold: { value: null }, uVP: { value: new THREE.Matrix4() }, uFoldOn: { value: 0 }, uTime: U.uTime, uFold: U.uFold, uKAxis: U.uKAxis },
   vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.BackSide, depthWrite: false, depthTest: false }));
 const comps = compMats.map((m, i) => { const o = new THREE.Mesh(new THREE.SphereGeometry(35, 48, 24), m); o.layers.set(i + 1); o.frustumCulled = false; o.renderOrder = -1; o.visible = false; scene.add(o); return o; });
 const SKY_LAYER_HIDDEN = 5;
-const insetM = new THREE.Matrix4();
+sky.layers.set(SKY_LAYER_HIDDEN);   // the sky is always drawn through the background pass now
+U.tBg0.value = worldRT[0].texture; U.tBg1.value = worldRT[1].texture;
 const fit = (rt, w, h) => { if (rt.width !== w || rt.height !== h) rt.setSize(w, h); };
 const px4 = v => Math.max(64, Math.round(v / 4) * 4);
-// One eye: periphery (whole view, inner part skipped) then the inset. Shared by VR and the local tests.
-function renderEyeWorld(i, src, vpW, vpH, resI, resP) {
-  const q = state.quality === 'sharp' ? 'sharp' : 'smooth', steps = PERF_STEPS[q][perf.level];
-  const ec = eyeCam[i], ic = insetCam[i], m = compMats[i].uniforms;
-  ec.matrixWorld.copy(src.matrixWorld); ec.matrixWorldInverse.copy(src.matrixWorldInverse);
-  ec.projectionMatrix.copy(src.projectionMatrix); ec.projectionMatrixInverse.copy(src.projectionMatrixInverse);
-  const P = ec.projectionMatrix.elements, cx = -P[8], cy = -P[9];   // where straight ahead lands in this eye's NDC (frustums are asymmetric)
-  // periphery
-  const pw = px4(vpW * resP), ph = px4(vpH * resP); fit(worldRT[i], pw, ph); m.uSize.value.set(pw, ph);
-  const inner = INSET * 0.82, mx = 3 / pw * 2, my = 3 / ph * 2;   // skip what the inset fully covers (minus the upscale filter's reach)
-  U.uSkipRect.value.set(((cx - inner + mx) * 0.5 + 0.5) * pw, ((cy - inner + my) * 0.5 + 0.5) * ph, ((cx + inner - mx) * 0.5 + 0.5) * pw, ((cy + inner - my) * 0.5 + 0.5) * ph);
-  U.uPix.value = Math.max(2 / (P[0] * pw), 2 / (P[5] * ph)); U.uSteps.value = Math.round(steps * 0.65); U.uShadows.value = 0;
-  renderer.setRenderTarget(worldRT[i]); renderer.render(worldScene, ec);
-  // inset: same view, projection narrowed to the centre rectangle
-  insetM.set(1 / INSET, 0, 0, -cx / INSET, 0, 1 / INSET, 0, -cy / INSET, 0, 0, 1, 0, 0, 0, 0, 1);
-  ic.matrixWorld.copy(ec.matrixWorld); ic.matrixWorldInverse.copy(ec.matrixWorldInverse);
-  ic.projectionMatrix.multiplyMatrices(insetM, ec.projectionMatrix); ic.projectionMatrixInverse.copy(ic.projectionMatrix).invert();
-  const iw = px4(vpW * INSET * resI), ih = px4(vpH * INSET * resI); fit(insetRT[i], iw, ih); m.uInSize.value.set(iw, ih);
-  m.uInRect.value.set(cx, cy, INSET, INSET); m.uInOn.value = 1;
-  const IP = ic.projectionMatrix.elements;
-  U.uSkipRect.value.set(-1, -1, -1, -1); U.uPix.value = Math.max(2 / (IP[0] * iw), 2 / (IP[5] * ih));
-  U.uSteps.value = steps; U.uShadows.value = state.quality === 'sharp' && perf.level === 0 ? 1 : 0;
-  renderer.setRenderTarget(insetRT[i]); renderer.render(worldScene, ic);
-  U.uPix.value = 0; applyPerf();   // leave the flat-screen path exactly as it was
-}
-function renderWorldXR() {
-  const xr = renderer.xr;
-  xr.updateCamera(camera);
-  const cams = xr.getCamera().cameras, want = sky.visible;
-  headWorld(head);
-  comps.forEach((o, i) => { o.visible = want && !!cams[i]; o.position.copy(head); });
-  if (!want) return;
+const worlds = createWorlds({ SH, U, scene, camera, pathXY, detail: () => perf.detail() });
+// Kaleidoscope with real geometry: draw sky + landscape per eye into a texture (with a wider view, so folded
+// directions still land inside it), then the background composite folds every view direction into it.
+const foldRT = [0, 1].map(() => new THREE.WebGLRenderTarget(64, 64, { samples: 4, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
+const foldScene = new THREE.Scene();
+const foldBgMat = compMats[0].clone(); foldBgMat.uniforms.uFoldOn = { value: 0 };
+const foldBg = new THREE.Mesh(comps[0].geometry, foldBgMat); foldBg.frustumCulled = false; foldBg.renderOrder = -1; foldScene.add(foldBg);
+const WIDEN = new THREE.Matrix4().makeScale(0.78, 0.78, 1);   // ~28% wider view for the folded pass
+const folding = () => meshWorlds && U.uFold.value > 0 && sky.visible && !state.passthrough;
+let meshWorlds = true;   // false = the old raymarched landscapes (kept for side-by-side checks)
+// The sky (and, with meshWorlds off, the old raymarched world) for each eye, into its texture.
+function renderBackground() {
+  const xr = renderer.xr, inXR = xr.isPresenting;
+  let cams;
+  if (inXR) { xr.updateCamera(camera); cams = xr.getCamera().cameras; }
+  else { rig.updateMatrixWorld(true); camera.updateMatrixWorld(); cams = [camera]; }
+  headWorld(head); U.uHead.value.copy(head);
+  const want = sky.visible;   // hidden in the start-panel lobby and in passthrough
+  comps.forEach((o, i) => { o.visible = want && !!cams[i]; o.position.copy(head); o.layers.set(inXR ? i + 1 : (i === 0 ? 0 : 7)); });
+  const canvas = renderer.domElement;
+  const vpW = inXR ? cams[0].viewport.z : canvas.width, vpH = inXR ? cams[0].viewport.w : canvas.height;
+  U.uBgInfo.value.set(vpW, vpH, inXR ? 2 : 1);
+  if (!want) return false;
   worldMeshXR.position.copy(head);
+  U.uBgOnly.value = meshWorlds ? 1 : 0; U.uPix.value = 0; U.uSkipRect.value.set(-1, -1, -1, -1);
+  const fold = folding(), foldN = U.uFold.value;
+  if (fold) U.uFold.value = 0;   // the composite does the folding
+  const res = meshWorlds ? (inXR ? perf.bgRes() : 0.6) : (inXR ? 0.45 : 1);
   const prevRT = renderer.getRenderTarget();
   xr.enabled = false;
-  for (let i = 0; i < Math.min(2, cams.length); i++) renderEyeWorld(i, cams[i], cams[i].viewport.z, cams[i].viewport.w, perf.res, perf.resP());
+  for (let i = 0; i < Math.min(2, cams.length); i++) {
+    const w = px4(vpW * res), h = px4(vpH * res);
+    fit(worldRT[i], w, h); compMats[i].uniforms.uSize.value.set(w, h);
+    const ec = eyeCam[i], src = cams[i];
+    ec.matrixWorld.copy(src.matrixWorld); ec.matrixWorldInverse.copy(src.matrixWorldInverse);
+    ec.projectionMatrix.copy(src.projectionMatrix);
+    if (fold) ec.projectionMatrix.premultiply(WIDEN);
+    ec.projectionMatrixInverse.copy(ec.projectionMatrix).invert();
+    renderer.setRenderTarget(worldRT[i]); renderer.render(worldScene, ec);
+  }
+  U.uFold.value = foldN;
+  // kaleidoscope: sky + landscape into foldRT per eye, folded later by the composite
+  for (let i = 0; i < 2; i++) compMats[i].uniforms.uFoldOn.value = 0;
+  if (fold) {
+    const tb0 = U.tBg0.value, info = U.uBgInfo.value.clone();
+    foldScene.add(worlds.group);   // (taken back below)
+    foldBg.position.copy(head);
+    for (let i = 0; i < Math.min(2, cams.length); i++) {
+      const w = px4(vpW), h = px4(vpH);
+      fit(foldRT[i], w, h);
+      foldBgMat.uniforms.tWorld.value = worldRT[i].texture; foldBgMat.uniforms.uSize.value.set(worldRT[i].width, worldRT[i].height);
+      U.tBg0.value = worldRT[i].texture; U.uBgInfo.value.set(w, h, 1);
+      worlds.update(eyeCam[i], head, true);
+      renderer.setRenderTarget(foldRT[i]); renderer.clear(); renderer.render(foldScene, eyeCam[i]);
+      const m = compMats[i].uniforms; m.uFoldOn.value = 1; m.tFold.value = foldRT[i].texture;
+      m.uVP.value.multiplyMatrices(eyeCam[i].projectionMatrix, eyeCam[i].matrixWorldInverse);
+    }
+    scene.add(worlds.group);
+    U.tBg0.value = tb0; U.uBgInfo.value.copy(info);
+  }
   xr.enabled = true;
   renderer.setRenderTarget(prevRT);
+  return fold;
 }
 
 // ---- Temporary headset diagnostics (installed store app only): performance numbers, sent to the developer's Mac ----
@@ -676,11 +712,11 @@ function diagSend(kind) {
   if (!diagOn()) return;
   const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
   const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
-  const body = { kind, v: 30, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+  const body = { kind, v: 31, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
     fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
     rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
-    res: +perf.res.toFixed(3), resP: +perf.resP().toFixed(3), level: perf.level, safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3), quality: state.quality,
-    inset: [insetRT[0].width, insetRT[0].height], periph: [worldRT[0].width, worldRT[0].height],
+    q: +perf.res.toFixed(3), detail: +perf.detail().toFixed(2), bgRes: +perf.bgRes().toFixed(2), fov: +perf.fov().toFixed(2), lite: perf.lite(), safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3),
+    sky: [worldRT[0].width, worldRT[0].height], tris: worlds.stats.tris, draws: worlds.stats.draws, meshWorlds,
     frames: diag.frames, avgMs: diag.frames ? +(diag.dtSum / diag.frames * 1000).toFixed(2) : null, slowPct: diag.frames ? +(100 * diag.slow / diag.frames).toFixed(1) : null,
     gpuWorldMs: med(diag.gpuWorld), gpuMainMs: med(diag.gpuMain), world: CHAPTERS[state.chapter] && CHAPTERS[state.chapter].world, started: state.started, menu: menuMesh.visible };
   diag.frames = diag.slow = diag.dtSum = 0; diag.gpuWorld = []; diag.gpuMain = [];
@@ -834,7 +870,7 @@ const cursors = controllers.map(() => {
 });
 let lobbyHidden = [];
 function enterLobby() {   // everything except the panel, the backdrop, the camera and the hands goes dark
-  const keep = new Set([menuMesh, lobbyBg, rig, camera, ...controllers, ...comps, ...cursors]);
+  const keep = new Set([menuMesh, lobbyBg, rig, camera, ...controllers, ...comps, ...cursors, worlds.group]);
   lobbyHidden = [...scene.children, ...rig.children].filter(o => !keep.has(o) && o.visible);
   lobbyHidden.forEach(o => (o.visible = false)); lobbyBg.visible = true;
 }
@@ -895,7 +931,6 @@ async function startXR(mode, withMenu = false) {
   moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = 1400;
   await renderer.xr.setSession(session);
   renderer.xr.setFoveation(0);   // no blocky edges
-  sky.layers.set(SKY_LAYER_HIDDEN);   // in VR the world is drawn through renderWorldXR()
   perf.rate = 72; perf.res = 0.6; perf.safe = 0.4; perf.ceil = 1; perf.level = 0; perf.grace = 1.5; applyPerf();
   if (session.updateTargetFrameRate && session.supportedFrameRates && [...session.supportedFrameRates].includes(72)) session.updateTargetFrameRate(72).catch(() => {});
   session.addEventListener('visibilitychange', () => setPaused(session.visibilityState !== 'visible'));
@@ -905,7 +940,6 @@ async function startXR(mode, withMenu = false) {
   if (state.passthrough) { state.mode = 'pilot'; setTimeout(openPortalAhead, 1500); }
   session.addEventListener('end', () => {
     overlay.classList.remove('hidden'); state.started = false; sky.visible = true; state.passthrough = false;
-    sky.layers.set(0); comps.forEach(o => (o.visible = false));
     renderer.setClearColor(0x000000, 1); moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = innerHeight;
     music.stop(); setPaused(false); hideVRMenu();
     if (inStoreApp) window.close();   // the store app has no flat screen to fall back to
@@ -1221,11 +1255,13 @@ function frame() {
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
-  if (renderer.xr.isPresenting) { const h = diagBegin('world'); renderWorldXR(); diagEnd(h); }
+  let folded;
+  { const h = diagBegin('world'); folded = renderBackground(); diagEnd(h); }
+  worlds.update(camera, head, !folded && meshWorlds && sky.visible && !state.passthrough);   // (when folded, it was drawn into the fold texture)
   { const h = diagBegin('main'); renderer.render(scene, camera); diagEnd(h); }
   diagFrame(rawDt);
 }
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, backToMenu, finishJourney, get flockShow() { return flockShow; }, renderEyeWorld, insetRT, insetCam, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, renderWorldXR, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, backToMenu, finishJourney, get flockShow() { return flockShow; }, worlds, renderBackground, setMeshWorlds: v => (meshWorlds = v), get perfInfo() { return { q: perf.res, detail: perf.detail(), bgRes: perf.bgRes() }; }, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
