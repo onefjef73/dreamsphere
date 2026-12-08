@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=26';
-import * as SH from './shaders.js?v=26';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=27';
+import * as SH from './shaders.js?v=27';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -285,6 +285,7 @@ camera.add(pupil);
 // =====================================================================
 function applyChapter(idx) {
   const ch = CHAPTERS[idx];
+  perf.ceil = 1;
   state.chapter = idx; state.chTime = 0; state.sinceAutoPortal = 0; state.nextEvent = rand(10, 18);
   U.uW.value = ch.world; U.uSky.value = ch.sky; state.skyMix = 0; state.skyFading = false;
   const sp = SPACE[ch.world]; U.uScale.value = sp.scale; U.uFar.value = sp.far; U.uFog.value = sp.fog; state.corridorTarget = sp.corridor; U.uChamber.value = sp.chamber;
@@ -549,31 +550,41 @@ function readOptions() {
   state.mode = radio('mode'); state.speedSetting = parseFloat(radio('speed'));
   state.comfort = radio('comfort') === 'on'; state.quality = radio('quality');
   state.eyeMode = radio('eyes'); state.eyesHidden = false;
-  perf.level = renderer.xr.isPresenting ? 1 : 0; perf.grace = 3; perf.lockUp = false; perf.bounces = 0; perf.upAt = -99; applyPerf();
+  perf.level = 0; perf.grace = 1.5; perf.lvlLock = 0; applyPerf();
 }
 
-// Frame-rate guard: if the headset can't keep up, quietly lighten the rendering.
-const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, lockUp: false, t: 0, grace: 0, upAt: -99, bounces: 0 };
+// Frame-rate guard. In VR the fractal world has its own resolution (perf.res, a fraction of the eye resolution):
+// it drops fast when frames run late and creeps back up while they're on time, so the world is always as sharp
+// as this headset can hold right now. Ray steps are only cut if the resolution is already at its floor.
+const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, t: 0, grace: 0, rate: 72, res: 0.6, safe: 0.4, ceil: 1, failAt: -99, lvlAt: -99, lvlLock: 0 };
 const PERF_STEPS = { smooth: [64, 52, 42, 34], sharp: [90, 72, 56, 42] };
-const FOVEATION = { smooth: [0.5, 0.75, 1, 1], sharp: [0.35, 0.6, 0.85, 1] };
+const RES = { min: 0.4, max: 1 };
 function applyPerf() {
   const q = state.quality === 'sharp' ? 'sharp' : 'smooth';
   U.uSteps.value = PERF_STEPS[q][perf.level];
   U.uShadows.value = state.quality === 'sharp' && perf.level === 0 ? 1 : 0;
-  if (renderer.xr.isPresenting) renderer.xr.setFoveation(FOVEATION[q][perf.level]);   // blur the edges more only if the headset can't keep up
 }
 function perfWatch(rawDt) {
-  if (!renderer.xr.isPresenting || state.paused || rawDt <= 0 || rawDt > 0.2) return;
+  if (!renderer.xr.isPresenting || state.paused || !state.started || rawDt <= 0 || rawDt > 0.2) return;
   perf.t += rawDt;
-  const budget = 1 / (perf.rate || 72);
-  if (perf.grace > 0) { perf.grace -= rawDt; perf.avg = budget; return; } // let a change settle before judging it
-  perf.avg += (rawDt - perf.avg) * 0.05;
-  if (perf.avg > budget * 1.12) { perf.slow += rawDt; perf.good = 0; } else { perf.good += rawDt; perf.slow = 0; }
-  if (perf.slow > 0.6 && perf.level < 3) {
-    if (perf.t - perf.upAt < 15 && ++perf.bounces >= 2) perf.lockUp = true; // keeps bouncing: stay down
-    perf.level++; perf.slow = perf.good = 0; perf.grace = 1; applyPerf();
-  } else if (perf.good > 25 && perf.level > 0 && !perf.lockUp) {
-    perf.level--; perf.slow = perf.good = 0; perf.grace = 1.5; perf.upAt = perf.t; applyPerf();
+  const budget = 1 / perf.rate;
+  if (perf.grace > 0) { perf.grace -= rawDt; perf.avg = budget; return; }   // let a change settle before judging it
+  perf.avg += (rawDt - perf.avg) * 0.15;
+  if (perf.avg > budget * 1.1) { perf.slow += rawDt; perf.good = 0; } else { perf.good += rawDt; perf.slow = 0; }
+  if (perf.slow > 0.25) {
+    if (perf.t - perf.lvlAt < 5) perf.lvlLock = perf.t + 30;              // restoring ray steps didn't hold: leave them alone for a while
+    if (perf.res > RES.min + 0.001) {
+      perf.ceil = Math.min(perf.ceil, perf.res * 0.98); perf.failAt = perf.t;
+      perf.res = perf.res > perf.safe + 0.001 ? perf.safe : Math.max(RES.min, perf.res * 0.85);   // a step up that failed goes straight back to the last level that held
+      perf.safe = Math.min(perf.safe, perf.res);
+    }
+    else if (perf.level < 3) { perf.level++; applyPerf(); }
+    perf.slow = perf.good = 0; perf.grace = 0.4;
+  } else if (perf.good > 2.5) {
+    perf.safe = perf.res;   // held for 2.5 s
+    if (perf.level > 0 && perf.t > perf.lvlLock) { perf.level--; perf.lvlAt = perf.t; applyPerf(); }
+    else if (perf.res < Math.min(RES.max, perf.ceil) - 0.001) perf.res = Math.min(RES.max, perf.ceil, perf.res * 1.06);
+    perf.good = 0; perf.grace = 0.3;
   }
 }
 
@@ -592,26 +603,48 @@ function begin() {
   applyChapter(0); music.start();
 }
 // =====================================================================
-// In-VR start panel (store app): same choices as the web start screen, picked with the controller ray or a pinch
+// VR world rendering: each eye's view of the fractal world is drawn into its own texture at perf.res,
+// then laid into that eye with a sharp upscale. Everything else (eyes, birds, trails, the menu) stays at full resolution.
 // =====================================================================
-const MENU_W = 1024, MENU_H = 1430;
+const worldScene = new THREE.Scene();
+const worldMeshXR = new THREE.Mesh(sky.geometry, sky.material); worldMeshXR.frustumCulled = false; worldScene.add(worldMeshXR);
+const worldRT = [0, 1].map(() => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
+const eyeCam = [0, 1].map(() => { const c = new THREE.PerspectiveCamera(); c.matrixAutoUpdate = false; c.matrixWorldAutoUpdate = false; return c; });
+const compMats = worldRT.map(rt => new THREE.ShaderMaterial({ uniforms: { tWorld: { value: rt.texture }, uSize: { value: new THREE.Vector2(64, 64) } },
+  vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.BackSide, depthWrite: false, depthTest: false }));
+const comps = compMats.map((m, i) => { const o = new THREE.Mesh(new THREE.SphereGeometry(35, 48, 24), m); o.layers.set(i + 1); o.frustumCulled = false; o.renderOrder = -1; o.visible = false; scene.add(o); return o; });
+const SKY_LAYER_HIDDEN = 5;
+function renderWorldXR() {
+  const xr = renderer.xr;
+  xr.updateCamera(camera);
+  const cams = xr.getCamera().cameras, want = sky.visible;
+  headWorld(head);
+  comps.forEach((o, i) => { o.visible = want && !!cams[i]; o.position.copy(head); });
+  if (!want) return;
+  worldMeshXR.position.copy(head);
+  const prevRT = renderer.getRenderTarget();
+  xr.enabled = false;
+  for (let i = 0; i < Math.min(2, cams.length); i++) {
+    const vp = cams[i].viewport;
+    const w = Math.max(64, Math.round(vp.z * perf.res / 4) * 4), h = Math.max(64, Math.round(vp.w * perf.res / 4) * 4);
+    if (worldRT[i].width !== w || worldRT[i].height !== h) { worldRT[i].setSize(w, h); compMats[i].uniforms.uSize.value.set(w, h); }
+    const ec = eyeCam[i];
+    ec.matrixWorld.copy(cams[i].matrixWorld); ec.matrixWorldInverse.copy(cams[i].matrixWorldInverse);
+    ec.projectionMatrix.copy(cams[i].projectionMatrix); ec.projectionMatrixInverse.copy(cams[i].projectionMatrixInverse);
+    renderer.setRenderTarget(worldRT[i]); renderer.render(worldScene, ec);
+  }
+  xr.enabled = true;
+  renderer.setRenderTarget(prevRT);
+}
+
+// =====================================================================
+// In-VR start panel (store app): same choices as the web start screen, picked with the controller ray or a pinch.
+// Drawn while nothing else is rendering, at full headset resolution, with large type.
+// =====================================================================
+const MENU_W = 1600, PANEL_W = 1.4, PANEL_DIST = 1.6;
+let MENU_H = 1400;
 const menuCanvas = document.createElement('canvas'); menuCanvas.width = MENU_W; menuCanvas.height = MENU_H;
 const mctx = menuCanvas.getContext('2d');
-const menuTex = new THREE.CanvasTexture(menuCanvas); menuTex.colorSpace = THREE.SRGBColorSpace; menuTex.anisotropy = 8;
-const menuMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.0, MENU_H / MENU_W),
-  new THREE.MeshBasicMaterial({ map: menuTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
-menuMesh.renderOrder = 40; menuMesh.visible = false; scene.add(menuMesh);
-const lobbyBg = new THREE.Mesh(new THREE.SphereGeometry(30, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false,
-  vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-  fragmentShader: 'varying vec3 vD; void main(){ float h = vD.y*0.5+0.5; vec3 c = mix(vec3(0.02,0.01,0.05), vec3(0.16,0.05,0.26), smoothstep(0.15,0.75,h)); c += vec3(0.05,0.12,0.12)*pow(max(0.0,1.0-abs(vD.y)),6.0); gl_FragColor = vec4(c,1.0); }' }));
-lobbyBg.visible = false; lobbyBg.renderOrder = -2; lobbyBg.frustumCulled = false; scene.add(lobbyBg);
-let lobbyHidden = [];
-function enterLobby() {   // everything except the panel, the backdrop, the camera and the hands goes dark
-  const keep = new Set([menuMesh, lobbyBg, rig, camera, ...controllers]);
-  lobbyHidden = [...scene.children, ...rig.children].filter(o => !keep.has(o) && o.visible);
-  lobbyHidden.forEach(o => (o.visible = false)); lobbyBg.visible = true;
-}
-function leaveLobby() { lobbyHidden.forEach(o => (o.visible = true)); lobbyHidden = []; lobbyBg.visible = false; }
 const MENU_OPTS = [
   { name: 'mode', label: 'Mode', small: 'Journey flies you on a 12-minute ride; in Pilot you steer, forever.', choices: [['journey', 'Journey'], ['pilot', 'Pilot']] },
   { name: 'speed', label: 'Speed', choices: [['0.55', 'Gentle'], ['1', 'Normal'], ['1.7', 'Wild']] },
@@ -619,86 +652,127 @@ const MENU_OPTS = [
   { name: 'eyes', label: 'Eyes', small: 'The floating eyes that watch you in some worlds.', choices: [['off', 'Off'], ['some', 'Some'], ['lots', 'Lots']] },
   { name: 'quality', label: 'Quality', choices: [['smooth', 'Smooth'], ['sharp', 'Sharp']] },
 ];
-const MENU_POWERS = [...document.querySelectorAll('details li')].map(li => li.textContent).filter(t => !t.startsWith('On screen'));
+const MENU_POWERS = [...document.querySelectorAll('details li')].filter(li => !li.textContent.startsWith('On screen'))
+  .map(li => [...li.childNodes].map(n => ({ t: n.textContent, b: n.nodeName === 'B' })));
 let menuHits = [], menuHover = [null, null], menuPlaceIn = 0;
-const laserGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
-const lasers = controllers.map(c => {
-  const l = new THREE.Line(laserGeo, new THREE.LineBasicMaterial({ color: 0xd9c2ff, transparent: true, opacity: 0.8, depthTest: false }));
-  l.renderOrder = 41; l.visible = false; c.add(l); return l;
-});
 function wrapText(text, x, y, maxW, lh) {
   const words = text.split(' '); let line = '';
   for (const w of words) { const t = line ? line + ' ' + w : w; if (mctx.measureText(t).width > maxW && line) { mctx.fillText(line, x, y); y += lh; line = w; } else line = t; }
   if (line) { mctx.fillText(line, x, y); y += lh; }
   return y;
 }
+function wrapRich(parts, x, y, maxW, lh, font, boldFont, col, boldCol) {   // word wrap with bold runs (the button names)
+  const words = []; for (const p of parts) for (const w of p.t.split(/(\s+)/)) if (w) words.push({ w, b: p.b });
+  let cx = x;
+  for (const { w, b } of words) {
+    mctx.font = b ? boldFont : font;
+    if (/^\s+$/.test(w)) { if (cx > x) cx += mctx.measureText(' ').width; continue; }
+    const ww = mctx.measureText(w).width;
+    if (cx + ww > x + maxW && cx > x) { y += lh; cx = x; }
+    mctx.fillStyle = b ? boldCol : col; mctx.fillText(w, cx, y); cx += ww;
+  }
+  return y + lh;
+}
 function roundRect(x, y, w, h, r) { mctx.beginPath(); mctx.roundRect(x, y, w, h, r); }
+const F = (px, wgt = 400) => `${wgt} ${px}px system-ui, -apple-system, Roboto, "Segoe UI", sans-serif`;
 function drawVRMenu() {
   const c = mctx, hov = new Set(menuHover.filter(Boolean)); menuHits = [];
   c.clearRect(0, 0, MENU_W, MENU_H);
-  const bg = c.createRadialGradient(MENU_W / 2, MENU_H / 2, 50, MENU_W / 2, MENU_H / 2, MENU_H * 0.7);
-  bg.addColorStop(0, 'rgba(40,10,70,0.92)'); bg.addColorStop(1, 'rgba(7,4,15,0.94)');
-  roundRect(8, 8, MENU_W - 16, MENU_H - 16, 48); c.fillStyle = bg; c.fill();
-  c.strokeStyle = 'rgba(196,139,255,0.45)'; c.lineWidth = 3; c.stroke();
+  roundRect(4, 4, MENU_W - 8, MENU_H - 8, 56);
+  const bg = c.createLinearGradient(0, 0, 0, MENU_H); bg.addColorStop(0, '#1f0b36'); bg.addColorStop(1, '#0b0618');
+  c.fillStyle = bg; c.fill(); c.strokeStyle = 'rgba(196,139,255,0.55)'; c.lineWidth = 4; c.stroke();
   c.textBaseline = 'alphabetic';
   // title
-  c.textAlign = 'center'; c.font = '300 78px system-ui, sans-serif';
-  const g = c.createLinearGradient(220, 0, 804, 0);
+  c.textAlign = 'center'; c.font = F(92, 300);
+  const g = c.createLinearGradient(MENU_W / 2 - 420, 0, MENU_W / 2 + 420, 0);
   ['#c48bff', '#5ee6d0', '#ffd36e', '#ff6fb5'].forEach((col, i) => g.addColorStop(i / 3, col));
-  c.fillStyle = g; c.fillText('D R E A M S P H E R E', MENU_W / 2, 120);
-  c.font = '28px system-ui, sans-serif'; c.fillStyle = '#b8a9d9';
-  let y = wrapText(document.querySelector('.card > p').textContent, MENU_W / 2, 175, 860, 38);
+  c.fillStyle = g; c.fillText('D R E A M S P H E R E', MENU_W / 2, 118);
+  c.font = F(36); c.fillStyle = '#d6c9f2';
+  let y = wrapText(document.querySelector('.card > p').textContent, MENU_W / 2, 186, MENU_W - 160, 48);
   // warning
-  c.font = '23px system-ui, sans-serif';
-  const warn = document.querySelector('.warn').textContent;
-  roundRect(70, y, MENU_W - 140, 104, 18); c.strokeStyle = 'rgba(196,139,255,0.4)'; c.lineWidth = 2; c.stroke();
-  wrapText(warn, MENU_W / 2, y + 40, MENU_W - 190, 31); y += 140;
-  // options
+  c.font = F(30); const warnLines = []; { const words = document.querySelector('.warn').textContent.split(' '); let l = ''; for (const w of words) { const t = l ? l + ' ' + w : w; if (c.measureText(t).width > MENU_W - 260 && l) { warnLines.push(l); l = w; } else l = t; } if (l) warnLines.push(l); }
+  const wh = 30 + warnLines.length * 40;
+  roundRect(100, y, MENU_W - 200, wh, 22); c.fillStyle = 'rgba(255,111,181,0.08)'; c.fill(); c.strokeStyle = 'rgba(255,170,210,0.5)'; c.lineWidth = 2; c.stroke();
+  c.fillStyle = '#f0dce8'; warnLines.forEach((l, i) => c.fillText(l, MENU_W / 2, y + 47 + i * 40));
+  y += wh + 44;
+  const top = y;
+  // left column: options, then Start
+  const L = 90, LR = 860;
   for (const o of MENU_OPTS) {
     const cur = document.querySelector(`input[name="${o.name}"]:checked`).value;
-    c.textAlign = 'left'; c.font = '32px system-ui, sans-serif'; c.fillStyle = '#f3ecff'; c.fillText(o.label, 70, y + 40);
-    if (o.small) { c.font = '21px system-ui, sans-serif'; c.fillStyle = '#b8a9d9'; wrapText(o.small, 70, y + 72, 470, 26); }
-    c.font = '28px system-ui, sans-serif';
-    const ws = o.choices.map(([, t]) => c.measureText(t).width + 50), total = ws.reduce((a, b) => a + b, 0);
-    let x = MENU_W - 70 - total; const sy = y + 6, sh = 58;
-    roundRect(x, sy, total, sh, 29); c.strokeStyle = 'rgba(255,255,255,0.2)'; c.lineWidth = 2; c.stroke();
+    c.textAlign = 'left'; c.font = F(40, 500); c.fillStyle = '#ffffff'; c.fillText(o.label, L, y + 44);
+    let below = y + 64;
+    if (o.small) { c.font = F(31); c.fillStyle = '#c9bce6'; below = wrapText(o.small, L, y + 90, 420, 38) - 24; }
+    c.font = F(34, 500);
+    const ws = o.choices.map(([, t]) => c.measureText(t).width + 56), total = ws.reduce((a, b) => a + b, 0);
+    let x = LR - total; const sy = y + 4, sh = 68;
+    roundRect(x, sy, total, sh, 34); c.fillStyle = 'rgba(255,255,255,0.05)'; c.fill(); c.strokeStyle = 'rgba(255,255,255,0.28)'; c.lineWidth = 2; c.stroke();
     o.choices.forEach(([v, t], i) => {
       const id = o.name + '=' + v, on = v === cur;
       if (on || hov.has(id)) {
-        c.save(); roundRect(x, sy, total, sh, 29); c.clip();
-        if (on) { const sg = c.createLinearGradient(x, 0, x + ws[i], 0); sg.addColorStop(0, 'rgba(196,139,255,0.6)'); sg.addColorStop(1, 'rgba(94,230,208,0.5)'); c.fillStyle = sg; }
-        else c.fillStyle = 'rgba(196,139,255,0.22)';
+        c.save(); roundRect(x, sy, total, sh, 34); c.clip();
+        if (on) { const sg = c.createLinearGradient(x, 0, x + ws[i], 0); sg.addColorStop(0, '#8a55c9'); sg.addColorStop(1, '#3f9f93'); c.fillStyle = sg; }
+        else c.fillStyle = 'rgba(196,139,255,0.3)';
         c.fillRect(x, sy, ws[i], sh); c.restore();
       }
-      c.textAlign = 'center'; c.fillStyle = on ? '#f3ecff' : '#b8a9d9'; c.fillText(t, x + ws[i] / 2, sy + 39);
-      menuHits.push({ id, x, y: sy, w: ws[i], h: sh, act: () => { document.querySelector(`input[name="${o.name}"][value="${v}"]`).checked = true; } });
+      c.textAlign = 'center'; c.fillStyle = on ? '#ffffff' : '#d6c9f2'; c.fillText(t, x + ws[i] / 2, sy + 46);
+      menuHits.push({ id, x, y: sy - 6, w: ws[i], h: sh + 12, act: () => { document.querySelector(`input[name="${o.name}"][value="${v}"]`).checked = true; } });
       x += ws[i];
     });
-    y += o.small ? 112 : 84;
+    y = Math.max(below, sy + sh) + 34;
   }
-  // start button
   y += 10;
-  const bx = 70, bw = MENU_W - 140, bh = 96, hot = hov.has('start');
-  roundRect(bx, y, bw, bh, 48);
-  const bgB = c.createLinearGradient(bx, 0, bx + bw, 0);
-  bgB.addColorStop(0, hot ? 'rgba(196,139,255,0.85)' : 'rgba(196,139,255,0.6)'); bgB.addColorStop(1, hot ? 'rgba(94,230,208,0.75)' : 'rgba(94,230,208,0.5)');
-  c.fillStyle = bgB; c.fill();
-  c.textAlign = 'center'; c.font = '40px system-ui, sans-serif'; c.fillStyle = '#ffffff'; c.fillText('Start', MENU_W / 2, y + 62);
-  menuHits.push({ id: 'start', x: bx, y, w: bw, h: bh, act: startFromVRMenu });
-  y += bh + 50;
-  // powers
-  c.textAlign = 'left'; c.font = '30px system-ui, sans-serif'; c.fillStyle = '#f3ecff'; c.fillText(document.querySelector('summary').textContent, 70, y); y += 40;
-  c.font = '21px system-ui, sans-serif'; c.fillStyle = '#b8a9d9';
-  for (const t of MENU_POWERS) y = wrapText('• ' + t, 70, y, MENU_W - 140, 28) + 4;
-  menuTex.needsUpdate = true;
+  const bw = LR - L, bh = 110, hot = hov.has('start');
+  roundRect(L, y, bw, bh, 55);
+  const bgB = c.createLinearGradient(L, 0, L + bw, 0);
+  bgB.addColorStop(0, hot ? '#b07ef0' : '#8a55c9'); bgB.addColorStop(1, hot ? '#5fd6c6' : '#3f9f93');
+  c.fillStyle = bgB; c.fill(); if (hot) { c.strokeStyle = '#ffffff'; c.lineWidth = 4; c.stroke(); }
+  c.textAlign = 'center'; c.font = F(50, 500); c.fillStyle = '#ffffff'; c.fillText('Start', L + bw / 2, y + 72);
+  menuHits.push({ id: 'start', x: L, y, w: bw, h: bh, act: startFromVRMenu });
+  const leftBottom = y + bh;
+  // right column: your powers
+  const R = 930, RW = MENU_W - R - 80;
+  c.strokeStyle = 'rgba(255,255,255,0.12)'; c.lineWidth = 2; c.beginPath(); c.moveTo(R - 40, top); c.lineTo(R - 40, leftBottom); c.stroke();
+  c.textAlign = 'left'; c.font = F(40, 500); c.fillStyle = '#ffffff'; c.fillText(document.querySelector('summary').textContent, R, top + 44);
+  let ry = top + 100;
+  for (const parts of MENU_POWERS) ry = wrapRich(parts, R, ry, RW, 40, F(31), F(31, 600), '#d2c6ec', '#ffffff') + 12;
+  return Math.max(leftBottom, ry - 40) + 60;
 }
-function showVRMenu() { menuHover = [null, null]; drawVRMenu(); enterLobby(); menuMesh.visible = true; menuPlaceIn = 8; lasers.forEach(l => (l.visible = true)); }
-function hideVRMenu() { if (menuMesh.visible) leaveLobby(); menuMesh.visible = false; lasers.forEach(l => (l.visible = false)); }
+// size the panel to its content once
+MENU_H = Math.ceil(drawVRMenu()); menuCanvas.height = MENU_H; drawVRMenu();
+const menuTex = new THREE.CanvasTexture(menuCanvas);
+menuTex.colorSpace = THREE.SRGBColorSpace; menuTex.anisotropy = 16; menuTex.minFilter = THREE.LinearMipmapLinearFilter; menuTex.generateMipmaps = true;
+const menuMesh = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_W * MENU_H / MENU_W),
+  new THREE.MeshBasicMaterial({ map: menuTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+menuMesh.renderOrder = 40; menuMesh.visible = false; scene.add(menuMesh);
+const lobbyBg = new THREE.Mesh(new THREE.SphereGeometry(30, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false,
+  vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'varying vec3 vD; void main(){ float h = vD.y*0.5+0.5; vec3 c = mix(vec3(0.02,0.01,0.05), vec3(0.16,0.05,0.26), smoothstep(0.15,0.75,h)); c += vec3(0.05,0.12,0.12)*pow(max(0.0,1.0-abs(vD.y)),6.0); gl_FragColor = vec4(c,1.0); }' }));
+lobbyBg.visible = false; lobbyBg.renderOrder = -2; lobbyBg.frustumCulled = false; scene.add(lobbyBg);
+const laserGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
+const lasers = controllers.map(c => {
+  const l = new THREE.Line(laserGeo, new THREE.LineBasicMaterial({ color: 0xd9c2ff, transparent: true, opacity: 0.7, depthTest: false }));
+  l.renderOrder = 41; l.visible = false; c.add(l); return l;
+});
+const cursors = controllers.map(() => {
+  const m = new THREE.Mesh(new THREE.CircleGeometry(0.009, 24), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, toneMapped: false }));
+  m.renderOrder = 42; m.visible = false; scene.add(m); return m;
+});
+let lobbyHidden = [];
+function enterLobby() {   // everything except the panel, the backdrop, the camera and the hands goes dark
+  const keep = new Set([menuMesh, lobbyBg, rig, camera, ...controllers, ...comps, ...cursors]);
+  lobbyHidden = [...scene.children, ...rig.children].filter(o => !keep.has(o) && o.visible);
+  lobbyHidden.forEach(o => (o.visible = false)); lobbyBg.visible = true;
+}
+function leaveLobby() { lobbyHidden.forEach(o => (o.visible = true)); lobbyHidden = []; lobbyBg.visible = false; }
+function refreshMenu() { drawVRMenu(); menuTex.needsUpdate = true; }
+function showVRMenu() { menuHover = [null, null]; refreshMenu(); enterLobby(); menuMesh.visible = true; menuPlaceIn = 8; }
+function hideVRMenu() { if (menuMesh.visible) leaveLobby(); menuMesh.visible = false; lasers.forEach(l => (l.visible = false)); cursors.forEach(m => (m.visible = false)); }
 function startFromVRMenu() { hideVRMenu(); readOptions(); begin(); }
-function placeVRMenu() {   // 1.9 m in front of wherever you're looking, upright, at eye height
+function placeVRMenu() {   // in front of wherever you're looking, upright, a touch below eye level
   headWorld(head); const f = headForward(tmp3); f.y = 0;
   if (f.lengthSq() < 1e-4) f.set(0, 0, -1); f.normalize();
-  menuMesh.position.copy(head).addScaledVector(f, 1.9); menuMesh.position.y = head.y - 0.12;
+  menuMesh.position.copy(head).addScaledVector(f, PANEL_DIST); menuMesh.position.y = head.y - 0.1;
   menuMesh.lookAt(head.x, menuMesh.position.y, head.z);
 }
 const menuRay = new THREE.Raycaster(), rayQ = new THREE.Quaternion();
@@ -707,7 +781,7 @@ function menuPoint(c) {   // the panel pixel a controller points at, or null
   menuRay.ray.origin.setFromMatrixPosition(c.matrixWorld);
   menuRay.ray.direction.set(0, 0, -1).applyQuaternion(c.getWorldQuaternion(rayQ));
   const hit = menuRay.intersectObject(menuMesh)[0];
-  return hit ? { x: hit.uv.x * MENU_W, y: (1 - hit.uv.y) * MENU_H, d: hit.distance } : null;
+  return hit ? { x: hit.uv.x * MENU_W, y: (1 - hit.uv.y) * MENU_H, d: hit.distance, p: hit.point } : null;
 }
 const menuTarget = p => p && menuHits.find(h => p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h);
 function updateVRMenu() {
@@ -715,28 +789,32 @@ function updateVRMenu() {
   if (menuPlaceIn > 0 && renderer.xr.isPresenting && --menuPlaceIn === 0) placeVRMenu();   // wait a few frames for a real head pose
   let changed = false;
   controllers.forEach((c, i) => {
-    const p = c.userData.hand ? menuPoint(c) : null, t = menuTarget(p), id = t ? t.id : null;
-    lasers[i].visible = !!c.userData.hand; lasers[i].scale.z = p ? p.d : 3;
+    const on = !!c.userData.hand && renderer.xr.isPresenting;
+    const p = on ? menuPoint(c) : null, t = menuTarget(p), id = t ? t.id : null;
+    lasers[i].visible = on; lasers[i].scale.z = p ? p.d : 3;
+    cursors[i].visible = !!p;
+    if (p) { cursors[i].position.copy(p.p); cursors[i].quaternion.copy(menuMesh.quaternion); cursors[i].translateZ(0.002); }
     if (id !== menuHover[i]) { menuHover[i] = id; changed = true; }
   });
-  if (changed) drawVRMenu();
+  if (changed) refreshMenu();
 }
 function menuSelect(c) {   // trigger or pinch while the panel is up
   const t = menuTarget(menuPoint(c)); if (!t) return;
-  t.act(); if (menuMesh.visible) drawVRMenu();
+  t.act(); if (menuMesh.visible) refreshMenu();
   try { const src = renderer.xr.getSession()?.inputSources; for (const s of src || []) if (s.handedness === c.userData.hand) s.gamepad?.hapticActuators?.[0]?.pulse?.(0.5, 40)?.catch?.(() => {}); } catch (e) {}
 }
 async function startXR(mode, withMenu = false) {
   readOptions();
-  renderer.xr.setFramebufferScaleFactor(state.quality === 'sharp' ? 0.85 : 0.7);   // 1.0 was far too heavy for the fractal shader on Quest (stutter)
+  renderer.xr.setFramebufferScaleFactor(1);   // full eye resolution: the heavy fractal world gets its own adaptive resolution instead
   const session = await navigator.xr.requestSession(mode, { optionalFeatures: ['local-floor', 'hand-tracking'] });
   state.passthrough = mode === 'immersive-ar';
   sky.visible = !state.passthrough;
   renderer.setClearColor(0x000000, state.passthrough ? 0 : 1);
   moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = 1400;
   await renderer.xr.setSession(session);
-  applyPerf();
-  perf.rate = 72; perf.level = 1; perf.grace = 3; applyPerf();
+  renderer.xr.setFoveation(0);   // no blocky edges
+  sky.layers.set(SKY_LAYER_HIDDEN);   // in VR the world is drawn through renderWorldXR()
+  perf.rate = 72; perf.res = 0.6; perf.safe = 0.4; perf.ceil = 1; perf.level = 0; perf.grace = 1.5; applyPerf();
   if (session.updateTargetFrameRate && session.supportedFrameRates && [...session.supportedFrameRates].includes(72)) session.updateTargetFrameRate(72).catch(() => {});
   session.addEventListener('visibilitychange', () => setPaused(session.visibilityState !== 'visible'));
   if (withMenu) { overlay.classList.add('hidden'); showVRMenu(); }
@@ -744,6 +822,7 @@ async function startXR(mode, withMenu = false) {
   if (state.passthrough) { state.mode = 'pilot'; setTimeout(openPortalAhead, 1500); }
   session.addEventListener('end', () => {
     overlay.classList.remove('hidden'); state.started = false; sky.visible = true; state.passthrough = false;
+    sky.layers.set(0); comps.forEach(o => (o.visible = false));
     renderer.setClearColor(0x000000, 1); moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = innerHeight;
     music.stop(); setPaused(false); hideVRMenu();
     if (inStoreApp) window.close();   // the store app has no flat screen to fall back to
@@ -1057,9 +1136,10 @@ function frame() {
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
+  if (renderer.xr.isPresenting) renderWorldXR();
   renderer.render(scene, camera);
 }
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, showVRMenu, hideVRMenu, drawVRMenu, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { frame, showVRMenu, hideVRMenu, drawVRMenu, renderWorldXR, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };

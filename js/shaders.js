@@ -862,3 +862,26 @@ export const vignetteFrag = /* glsl */`
     float r = length(vUv - 0.5) * 2.0;
     gl_FragColor = vec4(0.0, 0.0, 0.0, smoothstep(0.25, 0.7, r) * uAmt);
   }`;
+
+// ---------------------------------------------------------------------------
+// VR: the fractal world is rendered per eye into its own (dynamically sized) texture,
+// then laid back into each eye with a sharp Catmull-Rom upscale.
+// ---------------------------------------------------------------------------
+export const compositeVert = /* glsl */`
+  varying vec4 vClip;
+  void main(){ vClip = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = vClip; }`;
+export const compositeFrag = /* glsl */`
+  precision highp float;
+  uniform sampler2D tWorld; uniform vec2 uSize;
+  varying vec4 vClip;
+  void main(){
+    vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;
+    vec2 sp = uv * uSize, t1 = floor(sp - 0.5) + 0.5, f = sp - t1;
+    vec2 w0 = f*(-0.5 + f*(1.0 - 0.5*f)), w1 = 1.0 + f*f*(-2.5 + 1.5*f), w2 = f*(0.5 + f*(2.0 - 1.5*f)), w3 = f*f*(-0.5 + 0.5*f);
+    vec2 w12 = w1 + w2, t12 = (t1 + w2/w12)/uSize, t0 = (t1 - 1.0)/uSize, t3 = (t1 + 2.0)/uSize;
+    vec3 c = texture2D(tWorld, vec2(t12.x, t0.y)).rgb*(w12.x*w0.y) + texture2D(tWorld, vec2(t0.x, t12.y)).rgb*(w0.x*w12.y)
+           + texture2D(tWorld, t12).rgb*(w12.x*w12.y) + texture2D(tWorld, vec2(t3.x, t12.y)).rgb*(w3.x*w12.y)
+           + texture2D(tWorld, vec2(t12.x, t3.y)).rgb*(w12.x*w3.y);
+    c /= w12.x*w0.y + w0.x*w12.y + w12.x*w12.y + w3.x*w12.y + w12.x*w3.y;
+    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+  }`;
