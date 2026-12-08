@@ -17,10 +17,16 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   const COMMON_M = SH.COMMON.split('cameraPosition').join('uHead');   // shapes deform around the head, the same for both eyes
   const HEAD = 'precision highp float;\n' + SH.UNI + /* glsl */`
   uniform sampler2D tBg0, tBg1; uniform vec3 uBgInfo;
-  uniform float uCarve, uCap, uZ0, uY0, uBulbShift, uGlow;
+  uniform float uCarve, uCap, uZ0, uY0, uBulbShift, uGlow, uUpper;
   varying vec3 vPos; varying vec3 vQ; varying vec3 vN; varying float vAO; varying vec3 vAux;
+  // lighting computed per vertex (the Quest can't afford it per pixel at full resolution)
+  varying vec3 vDiff;    // everything that doesn't depend on the exact per-pixel normal: diffuse, ambient, translucency, glow, emission
+  varying vec3 vRefl;    // reflected environment (multiplied by the per-pixel fresnel)
+  varying vec3 vF0;      // base reflectance
+  varying vec3 vAcc;     // the world's accent colour here
+  varying vec2 vMat;     // roughness, shadow
 ` + COMMON_M;
-  const VHEAD = HEAD + /* glsl */`
+  const VHEAD = 'invariant gl_Position;\n' + HEAD + /* glsl */`
   // the portal collapse, applied to geometry (approximate inverse of collapseP)
   vec3 collapseInv(vec3 p){
     float c = uCollapse;
@@ -53,68 +59,81 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     if(uMelt > 0.001) p -= uMelt*1.1*sin(s.yzx*0.45 + uTime*vec3(0.7, 0.5, 0.6));
     return collapseInv(p);
   }
+  // the original surface lighting, split: the heavy parts here, the view-sharp parts in the pixel shader
+  void shadeV(vec3 p, vec3 q, vec3 n, float ao){
+    vec3 dv = p - uHead; float t = length(dv); vec3 rd = dv/max(t, 1e-4);
+    if(dot(n, rd) > 0.0 && uCap < 0.5) n = -n;
+    float f = dot(q, vec3(0.03, 0.05, 0.02)) + uTime*0.02 + uHue + float(uW)*0.17;
+    vec3 acc = lin(dpal(f + 0.4));
+    float ndv = max(dot(n, -rd), 0.0);
+    Mat m = material(q/uScale, n, f, ndv);
+    if(uW == 9 || uW == 2) m.emit = vec3(0.0);   // their light lines/bands are thin: drawn per pixel instead
+    float sh = mix(0.55, 1.0, ao);
+    float ndl = dot(n, KEY);
+    float diff = max((ndl + m.sss)/(1.0 + m.sss), 0.0);
+    vec3 keyC = vec3(1.0, 0.93, 0.85)*2.6;
+    vec3 c = m.alb*(1.0 - m.metal)*diff*keyC*sh;
+    c += m.alb*(1.0 - m.metal)*envL(n)*0.45*ao;
+    c += m.alb*m.sss*acc*pow(1.0 - ndv, 2.0)*0.5*ao;
+    c += m.emit;
+    c += acc*pow(1.0 - ndv, 3.0)*0.12;                       // the soft glow the raymarcher gathered near surfaces
+    c += acc*(1.0 - exp(-t*0.035))*0.55*uGlow;                // ...which builds into a coloured haze in the dense worlds
+    vDiff = c;
+    vRefl = envL(reflect(rd, n))*mix(1.0, 0.15, m.rough)*mix(0.4, 1.0, ao);
+    vF0 = mix(vec3(0.04), m.alb, m.metal);
+    vAcc = acc; vMat = vec2(m.rough, sh);
+  }
   void outV(vec3 s, vec3 n, float ao, vec3 aux){
     vPos = deform(s, n); vQ = s; vN = n; vAO = ao; vAux = aux;
+    shadeV(vPos, s, n, ao);
     gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
   }
 `;
-  const FRAG = HEAD + /* glsl */`
+  const BGAT = /* glsl */`
   vec3 bgAt(){   // the (already graded) sky behind this pixel, from the background pass of this eye
     float e = (uBgInfo.z > 1.5 && gl_FragCoord.x >= uBgInfo.x) ? 1.0 : 0.0;
     vec2 uv = vec2(gl_FragCoord.x - e*uBgInfo.x, gl_FragCoord.y)/uBgInfo.xy;
     return e > 0.5 ? texture2D(tBg1, uv).rgb : texture2D(tBg0, uv).rgb;
   }
+  float dither(){ return (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + fract(uTime)*7.0)*43758.5453) - 0.5)/255.0; }
+`;
+  // per pixel: only what needs the exact normal and view (fresnel, highlight) plus fog and the grade
+  const FRAG = HEAD + BGAT + /* glsl */`
+  uniform float uDepthOnly;
+  bool cutAway(){
+    if(uBubble - length(vPos - uHead) > 0.0) return true;
+    if(uPathOn < 0.5) return false;
+    float room = uCorridor*(1.0 + uChamber*(0.5 + 0.5*sin(vPos.z*0.021 + 1.3*sin(vPos.z*0.007))));
+    return room - length((vPos.xy - pathXY(vPos.z))*vec2(1.0, 1.25)) > 0.0;
+  }
   void main(){
+    // depth pass of the dense worlds: only the corridor cut, no shading; the colour pass then shades each pixel once
+    if(uDepthOnly > 0.5){ if(uCarve > 0.5 && cutAway()) discard; gl_FragColor = vec4(0.0); return; }
+    if(uCarve > 1.5 && cutAway()) discard;   // (cut pieces without a depth pass)
     vec3 dv = vPos - cameraPosition; float t = length(dv); vec3 rd = dv/t;
     vec3 n = normalize(vN);
-    if(uCarve > 0.5){
-      // only pieces that touch the flight corridor use this material: cut the corridor (and the bubble round
-      // your head) out of them, and shade what shows through the cut as the corridor wall, as the raymarcher did
-      if(uBubble - length(vPos - uHead) > 0.0) discard;
+    vec3 diffC = vDiff;
+    if(uCarve > 0.5 && !gl_FrontFacing){
+      // inside of a solid seen through the corridor cut: shade it as the corridor wall
       vec2 off = vPos.xy - pathXY(vPos.z);
-      if(uPathOn > 0.5){
-        float room = uCorridor*(1.0 + uChamber*(0.5 + 0.5*sin(vPos.z*0.021 + 1.3*sin(vPos.z*0.007))));
-        if(room - length(off*vec2(1.0, 1.25)) > 0.0) discard;
-      }
-      if(!gl_FrontFacing) n = uPathOn > 0.5 ? normalize(vec3(-off*vec2(1.0, 1.5625), 0.0)) : normalize(uHead - vPos);
-    }
-    if(dot(n, rd) > 0.0) n = -n;
+      n = uPathOn > 0.5 ? normalize(vec3(-off*vec2(1.0, 1.5625), 0.0)) : normalize(uHead - vPos);
+      diffC = vDiff*(0.55 + 0.6*max(dot(n, KEY), 0.0)) + vAcc*0.08;   // the solid's own colour, relit by the cut face
+    } else if(dot(n, rd) > 0.0) n = -n;
     if(uW == 8){   // villi on the living tunnel's walls
       float a = vAux.x, z = vAux.y, w = max(vAux.z, 1.0);
       float da = 0.14*36.0*cos(a*36.0)*sin(z*7.0 + uTime*1.5), dz = 0.14*7.0*sin(a*36.0)*cos(z*7.0 + uTime*1.5);
       n = normalize(n - vec3(-sin(a), cos(a), 0.0)*da/w - vec3(0.0, 0.0, 1.0)*dz);
     }
-    vec3 q = vQ;
-    if(uW == 3 || uW == 5){
-      vec3 gq = q*(uW == 3 ? 1.6 : 2.4); float e = 0.08;
-      float n0 = noise(gq);
-      n = normalize(n + 0.45*(vec3(noise(gq + vec3(e, 0.0, 0.0)), noise(gq + vec3(0.0, e, 0.0)), noise(gq + vec3(0.0, 0.0, e))) - n0)/e*0.12);
-    }
-    float f = dot(q, vec3(0.03, 0.05, 0.02)) + uTime*0.02 + uHue + float(uW)*0.17;
-    vec3 acc = lin(dpal(f + 0.4));
     vec3 V = -rd;
-    float ndv = max(dot(n, V), 0.0);
-    Mat m = material(q/uScale, n, f, ndv);
-    float ao = vAO;
-    float sh = mix(0.55, 1.0, ao);
-    float ndl = dot(n, KEY);
-    float diff = max((ndl + m.sss)/(1.0 + m.sss), 0.0);
+    float ndv = max(dot(n, V), 0.0), ndl = dot(n, KEY);
+    vec3 F = vF0 + (1.0 - vF0)*pow(1.0 - ndv, 5.0);
     vec3 H = normalize(KEY + V);
-    float ndh = max(dot(n, H), 0.0);
-    float a = max(m.rough*m.rough, 0.004), a2 = a*a, dd = ndh*ndh*(a2 - 1.0) + 1.0;
+    float ndh = max(dot(n, H), 0.0), a = max(vMat.x*vMat.x, 0.004), a2 = a*a, dd = ndh*ndh*(a2 - 1.0) + 1.0;
     float D = min(a2/(3.14159*dd*dd), 150.0);
-    vec3 F0 = mix(vec3(0.04), m.alb, m.metal);
-    vec3 F = F0 + (1.0 - F0)*pow(1.0 - ndv, 5.0);
-    vec3 keyC = vec3(1.0, 0.93, 0.85)*2.6;
-    vec3 surf = m.alb*(1.0 - m.metal)*diff*keyC*sh;
-    surf += D*F*keyC*sh*max(ndl, 0.0)*0.25;
-    surf += m.alb*(1.0 - m.metal)*envL(n)*0.45*ao;
-    surf += envL(reflect(rd, n))*F*mix(1.0, 0.15, m.rough)*mix(0.4, 1.0, ao);
-    surf += m.alb*m.sss*acc*pow(1.0 - ndv, 2.0)*0.5*ao;
-    surf += m.emit;
-    surf += acc*pow(1.0 - ndv, 3.0)*0.12;                              // the soft glow the raymarcher gathered near surfaces
-    surf += acc*(1.0 - exp(-t*0.035))*0.55*uGlow;                       // ...which builds into a coloured haze in the dense worlds
-    surf += acc*exp(-abs(t - uKickAge*18.0))*exp(-uKickAge*2.2)*uPulse*0.9;   // the beat rolling outward
+    vec3 surf = diffC + vRefl*F + D*F*vec3(2.6, 2.42, 2.21)*vMat.y*max(ndl, 0.0)*0.25;
+    if(uW == 9) surf += vAcc*pow(0.5 + 0.5*sin(vQ.y/uScale*6.0 - uTime*2.0), 40.0)*2.2;   // the staircases' light lines
+    if(uW == 2) surf += vAcc*pow(0.5 + 0.5*sin(vQ.z*1.4 - uTime*3.0), 30.0)*3.5;           // the tunnel's light bands
+    surf += vAcc*exp(-abs(t - uKickAge*18.0))*exp(-uKickAge*2.2)*uPulse*0.9;              // the beat rolling outward
     if(uWaveAge < 8.0){
       float wr = length(vPos - uWaveOrigin) - uWaveAge*13.0;
       surf += lin(rainbow(uWaveAge*0.3 + t*0.05))*exp(-wr*wr*0.3)*exp(-uWaveAge*0.4)*2.5;
@@ -123,14 +142,13 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     float edge = smoothstep(uFar*0.8, uFar, t);                       // past the view distance: melt fully into the sky
     float fogK = exp(-t*uFog) * (1.0 - edge);
     col = mix(bgAt()*mix(0.78, 1.0, edge), col, fogK);
-    col += (hash(vec3(gl_FragCoord.xy, fract(uTime)*91.0)) - 0.5)/255.0;
-    gl_FragColor = vec4(col, 1.0);
+    gl_FragColor = vec4(col + dither(), 1.0);
   }`;
 
   // ---------------------------------------------------------------- the ocean (its own shading)
   const OCEAN_V = VHEAD + /* glsl */`
   attribute vec2 aPolar;
-  uniform float uUpper;
+  varying vec3 vSea;   // crest, swell share, spacing
   // the sea's height with wave octaves faded out where the mesh is too coarse to carry them
   float seaHL(vec2 p, float sp){
     float b = uBend;
@@ -155,32 +173,50 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   void main(){
     float r = aPolar.x;
     vec2 xz = uHead.xz + vec2(cos(aPolar.y), sin(aPolar.y))*r;
-    float sp = max(r*0.045, 0.03);
-    float y = uUpper > 0.5 ? mix(400.0, 9.0, smoothstep(0.5, 0.88, uBend)) : seaHL(xz, sp);
-    vec3 s = vec3(xz.x, y, xz.y);
-    vPos = collapseInv(s); vQ = s; vN = vec3(0.0, 1.0, 0.0); vAO = sp; vAux = vec3(0.0);
+    float sp = max(r*0.045, 0.03), e = max(sp*0.7, 0.02);
+    vec3 s, n;
+    if(uUpper > 0.5){
+      // the second ocean folding down: a flat sheet, its waves carried by the shading normal
+      float y = mix(400.0, 9.0, smoothstep(0.5, 0.88, uBend));
+      float h = seaHL(xz, sp);
+      n = normalize(vec3(h - seaHL(xz + vec2(e, 0.0), sp), e, h - seaHL(xz + vec2(0.0, e), sp))); n.y = -n.y;
+      s = vec3(xz.x, y, xz.y); vSea = vec3(clamp((h - WATER)*0.8, 0.0, 1.0), 0.0, sp);
+    } else {
+      float h = seaHL(xz, sp);
+      n = normalize(vec3(h - seaHL(xz + vec2(e, 0.0), sp), e, h - seaHL(xz + vec2(0.0, e), sp)));
+      s = vec3(xz.x, h, xz.y);
+      vSea = vec3(clamp((h - WATER)*0.8, 0.0, 1.0), uSwell.y > 0.001 ? swellH(xz)/uSwell.y : 0.0, sp);
+    }
+    vPos = collapseInv(s); vQ = s; vN = n; vAO = sp; vAux = vec3(0.0);
+    vec3 rd = normalize(vPos - uHead);
+    vRefl = skyReal(reflect(rd, n));          // the sky the water reflects, per vertex
     gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
   }`;
-  const OCEAN_F = HEAD + /* glsl */`
-  uniform float uUpper;
-  vec3 bgAt(){
-    float e = (uBgInfo.z > 1.5 && gl_FragCoord.x >= uBgInfo.x) ? 1.0 : 0.0;
-    vec2 uv = vec2(gl_FragCoord.x - e*uBgInfo.x, gl_FragCoord.y)/uBgInfo.xy;
-    return e > 0.5 ? texture2D(tBg1, uv).rgb : texture2D(tBg0, uv).rgb;
-  }
+  const OCEAN_F = HEAD + BGAT + /* glsl */`
+  varying vec3 vSea;
   void main(){
     vec3 dv = vPos - cameraPosition; float t = length(dv); vec3 rd = dv/t;
-    vec3 col; float alpha = 1.0;
-    if(uUpper > 0.5){
-      float fold = smoothstep(0.5, 0.88, uBend);
-      alpha = smoothstep(600.0, 200.0, t)*fold;
-      if(alpha < 0.003) discard;
-      col = shadeSea(vQ, rd, t, true);
-    } else {
-      col = shadeSea(vQ, rd, t, false);
+    vec3 n = normalize(vN);
+    float alpha = 1.0;
+    if(uUpper > 0.5){ alpha = smoothstep(600.0, 200.0, t)*smoothstep(0.5, 0.88, uBend); if(alpha < 0.003) discard; }
+    float fr = 0.03 + 0.97*pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+    float crest = vSea.x;
+    vec3 deep = mix(vec3(0.02, 0.07, 0.11), vec3(0.05, 0.25, 0.28), crest*0.6);
+    vec3 col = mix(deep, vRefl, fr);
+    vec3 rf = reflect(rd, n);
+    col += vec3(1.0, 0.8, 0.6)*pow(max(dot(rf, sunDir()), 0.0), 300.0)*3.0;
+    col += vec3(0.9)*smoothstep(0.55, 0.9, crest)*0.12;
+    float sw = vSea.y;
+    if(sw > 0.01 && uUpper < 0.5){
+      // the sun shines through the wall of water
+      float back = pow(max(dot(rd, sunDir()), 0.0), 2.0)*0.7 + 0.3;
+      col += vec3(0.05, 0.75, 0.55)*sw*(1.0 - sw*0.5)*back*0.9;
+      float foam = smoothstep(0.9, 0.99, sw)*smoothstep(0.45, 0.75, noise(vec3(vQ.xz*0.35, uTime*1.5)));
+      col = mix(col, vec3(1.0, 0.96, 0.9), foam*0.6);
+    }
+    if(uUpper < 0.5){
       float sdh = max(dot(normalize(vec3(rd.x, 0.0, rd.z)), sunDir()), 0.0);
-      vec3 haze = mix(vec3(0.95, 0.6, 0.42), vec3(1.0, 0.7, 0.45), pow(sdh, 6.0));
-      col = mix(col, haze, 1.0 - exp(-t*0.006));
+      col = mix(col, mix(vec3(0.95, 0.6, 0.42), vec3(1.0, 0.7, 0.45), pow(sdh, 6.0)), 1.0 - exp(-t*0.006));
     }
     float lum = dot(col, vec3(0.3, 0.59, 0.11));
     col = mix(col, dpal(lum*1.6 + uTime*0.03 + uHue)*(lum*1.5 + 0.1), smoothstep(0.6, 0.95, uBend));
@@ -190,8 +226,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     }
     col = finishCol(lin(col), rd, 1.45);
     if(uUpper < 0.5) col = mix(col, bgAt(), smoothstep(420.0, 500.0, t));   // the far edge melts into the sky
-    col += (hash(vec3(gl_FragCoord.xy, fract(uTime)*91.0)) - 0.5)/255.0;
-    gl_FragColor = vec4(col, alpha);
+    gl_FragColor = vec4(col + dither(), alpha);
   }`;
   const PILLAR_V = VHEAD + /* glsl */`
   attribute vec3 aP;      // angle, height 0..1 (or cap latitude), cap flag
@@ -209,14 +244,15 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     else { float r = radAt(top, top, hs), ph = aP.y; s = vec3(c.x + dir.x*r*cos(ph), top + r*sin(ph), c.y + dir.y*r*cos(ph)); n = vec3(dir.x*cos(ph), sin(ph), dir.y*cos(ph)); }
     if(rise < 0.001) s = vec3(0.0, -2000.0, 0.0);
     vPos = collapseInv(s); vQ = s; vN = n; vAO = 1.0; vAux = vec3(id, side, top);
+    vRefl = skyReal(reflect(normalize(vPos - uHead), n));
     gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
   }`;
-  const PILLAR_F = HEAD + /* glsl */`
+  const PILLAR_F = HEAD + BGAT + /* glsl */`
   void main(){
     vec3 dv = vPos - cameraPosition; float t = length(dv); vec3 rd = dv/t;
     vec3 n = normalize(vN), p = vQ;
     float fr = 0.04 + 0.96*pow(1.0 - max(dot(n, -rd), 0.0), 4.0);
-    vec3 col = mix(vec3(0.02, 0.16, 0.2), skyReal(reflect(rd, n)), fr);
+    vec3 col = mix(vec3(0.02, 0.16, 0.2), vRefl, fr);
     float back = pow(max(dot(rd, sunDir()), 0.0), 3.0);
     col += vec3(0.05, 0.6, 0.5)*(0.25 + 0.9*back)*(1.0 - fr);                  // sunlight through the water
     float foam = smoothstep(0.62, 0.85, noise(vec3(atan(n.x, n.z)*2.5, p.y*0.12 - uTime*2.5, vAux.x*3.1)));
@@ -228,8 +264,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     float lum = dot(col, vec3(0.3, 0.59, 0.11));
     col = mix(col, dpal(lum*1.6 + uTime*0.03 + uHue)*(lum*1.5 + 0.1), smoothstep(0.6, 0.95, uBend));
     col = finishCol(lin(col), rd, 1.45);
-    col += (hash(vec3(gl_FragCoord.xy, fract(uTime)*91.0)) - 0.5)/255.0;
-    gl_FragColor = vec4(col, 1.0);
+    gl_FragColor = vec4(col + dither(), 1.0);
   }`;
 
   // ---------------------------------------------------------------- per-world vertex shaders
@@ -363,7 +398,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
 
   // ---------------------------------------------------------------- materials
   const GLOW = { value: 0.3 };   // per world, set on entry
-  const extra = (o = {}) => Object.assign({}, U, { uCarve: { value: 1 }, uCap: { value: 1 }, uZ0: { value: 0 }, uY0: { value: 0 }, uBulbShift: { value: 0 }, uUpper: { value: 0 }, uGlow: GLOW }, o);
+  const extra = (o = {}) => Object.assign({}, U, { uCarve: { value: 2 }, uCap: { value: 1 }, uZ0: { value: 0 }, uY0: { value: 0 }, uBulbShift: { value: 0 }, uUpper: { value: 0 }, uGlow: GLOW, uDepthOnly: { value: 0 } }, o);
   const surfMat = (vmain, o = {}, side = THREE.FrontSide) => new THREE.ShaderMaterial({ uniforms: extra(o), vertexShader: VHEAD + vmain, fragmentShader: FRAG, side });
 
   // ---------------------------------------------------------------- geometry helpers
@@ -436,7 +471,8 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   const stats = { tris: 0, draws: 0 };
   const count = (mesh, perInstanceTris) => { if (mesh.visible && mesh.geometry.instanceCount > 0) { stats.draws++; stats.tris += mesh.geometry.instanceCount * perInstanceTris; } };
   const triCount = g => (g.index ? g.index.count : g.attributes.position.count) / 3;
-  const det = () => detail();   // 0.5 (headset struggling) .. 1 .. 1.3 (plenty of headroom)
+  // geometry reach, 0.5 (headset struggling) .. 1; coarser during a world transition (it's all a blur by then)
+  const det = () => detail() * (U.uCollapse.value > 0.02 ? 0.5 : 1);
 
   // A generic "cells around you" filler for instanced worlds
   function fillCells(mesh, attr, list, max) {
@@ -458,7 +494,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   // solid pieces keep the GPU's early depth rejection; the few that touch the corridor get the cutting material
   const pair = (base, attrs, vmain, o = {}) => {
     const solid = mk(instGeo(base, attrs), surfMat(vmain, { ...o, uCarve: { value: 0 } }));
-    const cut = mk(instGeo(base, attrs), surfMat(vmain, { ...o, uCarve: { value: 1 } }, THREE.DoubleSide));
+    const cut = mk(instGeo(base, attrs), surfMat(vmain, { ...o, uCarve: { value: 2 } }, THREE.DoubleSide));
     return { solid, cut, meshes: [solid, cut], tris: triCount(base) };
   };
   const fillPair = (pr, attr, solidList, cutList, max) => { fillCells(pr.solid, attr, solidList, max); fillCells(pr.cut, attr, cutList, max); count(pr.solid, pr.tris); count(pr.cut, pr.tris); };
@@ -588,8 +624,8 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   const FRACTAL = {
     // cell: size xyz + origin xyz in the field's own space; toField maps a world point into it (roughly)
     // radii: [fine within, medium within] metres of the nearest point; tube: only cells this close to the flight path
-    1: { cell: [TAU, TAU, TAU, 0, 0, 0], blocks: 1, lods: [0.22, 0.42, 0.7], iso: [0.08, 0.08, 0.08], ao: 0.5,
-         scale: () => U.uScale.value / (1.2 * (1 + 0.3 * U.uDna.value.x)), toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [8, 30], tube: 42, far: 95 },
+    1: { cell: [TAU, TAU, TAU, 0, 0, 0], blocks: 1, lods: [0.26, 0.46, 0.75], iso: [0.1, 0.24, 0.38], ao: 0.5,
+         scale: () => U.uScale.value / (1.2 * (1 + 0.3 * U.uDna.value.x)), toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [7, 22], tube: 34, far: 80 },
     3: { cell: [7, 7, 7, -3.5, -3.5, -3.5], blocks: 2, lods: [0.04, 0.1, 0.24], iso: [0.02, 0.05, 0.12], ao: 0.15,
          scale: () => U.uScale.value / 0.2, toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [10, 45], tube: 70, far: 130 },
     6: { cell: [2, 2, 2, -1, -1, -1], blocks: 1, lods: [0.034, 0.08, 0.2], iso: [0.013, 0.03, 0.08], ao: 0.08,
@@ -597,7 +633,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     5: { cell: [18, 18, 9, -9, -9, -4.5], blocks: 1, lods: [0.45, 0.9, 2.0], iso: [0, 0, 0], ao: 0.5,
          scale: () => 1, toField: p => { const [px, py] = pathXY(p.z); return [p.x - px, p.y - py, p.z]; }, radii: [6, 22], tube: 32, far: 80, kifs: true },
   };
-  const worker = new Worker(new URL('./meshgen-worker.js?v=31', import.meta.url));
+  const worker = new Worker(new URL('./meshgen-worker.js?v=32', import.meta.url));
   const pending = new Map(); let jobId = 0;
   worker.onmessage = e => { const cb = pending.get(e.data.id); pending.delete(e.data.id); if (cb) cb(e.data); };
   const tileSets = {};   // key "world:dna" -> { ready, lods: [[geometry per block]] }
@@ -620,10 +656,20 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     return set;
   }
   const tileV = V.tiles.replace('attribute float aAO;', 'attribute float aAOv;').replace('outV(s, n, aAO,', 'outV(s, n, aAOv,');
-  const tileMat = surfMat(tileV, { uCarve: { value: 0 } }), tileCutMat = surfMat(tileV, { uCarve: { value: 1 } }, THREE.DoubleSide);
-  const tileMeshes = [];   // pool of instanced meshes, one per (lod, block) in use
+  // The dense worlds draw every piece twice: depth first (with the corridor cut), then colour only where that
+  // depth matched, so each pixel is shaded exactly once however many layers of fractal are behind it.
+  // (The depth pass is nudged slightly back so the colour pass needn't match it bit-for-bit; the colour pass
+  // writes no depth, which lets the GPU reject hidden pixels early even where the corridor cut discards some.)
+  const tileMat = surfMat(tileV, { uCarve: { value: 0 } }), tileCutMat = surfMat(tileV, { uCarve: { value: 2 } }, THREE.DoubleSide);
+  const tileDepth = surfMat(tileV, { uCarve: { value: 0 }, uDepthOnly: { value: 1 } }), tileCutDepth = surfMat(tileV, { uCarve: { value: 2 }, uDepthOnly: { value: 1 } }, THREE.DoubleSide);
+  for (const m of [tileDepth, tileCutDepth]) { m.colorWrite = false; m.polygonOffset = true; m.polygonOffsetFactor = 0.2; m.polygonOffsetUnits = 1; }
+  for (const m of [tileMat, tileCutMat]) { m.depthFunc = THREE.LessEqualDepth; m.depthWrite = false; }
+  const tileMeshes = [];   // pool: { d: depth-pass mesh, c: colour-pass mesh } sharing one geometry
   function tileMesh(i) {
-    while (tileMeshes.length <= i) { const m = mk(new THREE.InstancedBufferGeometry(), tileMat); tileMeshes.push(m); }
+    while (tileMeshes.length <= i) {
+      const g = new THREE.InstancedBufferGeometry();
+      tileMeshes.push({ d: mk(g, tileDepth, 1), c: mk(g, tileMat, 2), src: null });
+    }
     return tileMeshes[i];
   }
   for (const w of [1, 3, 5, 6]) {
@@ -631,9 +677,9 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     worlds[w] = {
       meshes: [],
       enter(ch) { set = requestFractal(w, ch.dna); },
-      leave() { for (const m of tileMeshes) m.visible = false; },
+      leave() { for (const m of tileMeshes) m.d.visible = m.c.visible = false; },
       update() {
-        for (const m of tileMeshes) m.visible = false;
+        for (const m of tileMeshes) m.d.visible = m.c.visible = false;
         if (!set || !set.ready) return;
         const F = FRACTAL[w], s = F.scale(), B = F.blocks, bs = [F.cell[0] / B, F.cell[1] / B, F.cell[2] / B];
         const hf = F.toField(head, s), R = Math.min(U.uFar.value, F.far) * Math.min(1, 0.7 + 0.3 * det()) / s;
@@ -660,19 +706,19 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
           (touchesCut(wx, wy, wz, rad * s) ? cuts : lists)[lod][mi].push([(bi - (((bi % B) + B) % B)) * bs[0], (bj - (((bj % B) + B) % B)) * bs[1], (bk - (((bk % B) + B) % B)) * bs[2]]);
         }
         let used = 0;
-        for (const [all, mat] of [[lists, tileMat], [cuts, tileCutMat]]) for (let L = 0; L < all.length; L++) for (let b = 0; b < all[L].length; b++) {
+        for (const [all, cut] of [[lists, false], [cuts, true]]) for (let L = 0; L < all.length; L++) for (let b = 0; b < all[L].length; b++) {
           const items = all[L][b]; if (!items.length) continue;
           const m = tileMesh(used++), src = set.lods[L][b];
-          m.material = mat;
-          if (m.userData.src !== src) {   // point this pooled mesh at the block's geometry
+          m.d.material = cut ? tileCutDepth : tileDepth; m.c.material = cut ? tileCutMat : tileMat;
+          if (m.src !== src) {   // point this pooled pair at the block's geometry
             const g = new THREE.InstancedBufferGeometry();
             g.index = src.index; for (const a of ['position', 'normal', 'aAOv']) g.setAttribute(a, src.attributes[a]);
             const off = new THREE.InstancedBufferAttribute(new Float32Array(3 * 2000), 3); off.setUsage(THREE.DynamicDrawUsage); g.setAttribute('aOff', off);
             g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e9);
-            if (m.geometry) m.geometry.dispose();
-            m.geometry = g; m.userData.src = src;
+            m.c.geometry.dispose();
+            m.d.geometry = m.c.geometry = g; m.src = src;
           }
-          fillCells(m, 'aOff', items, 2000); m.visible = true; count(m, triCount(src));
+          fillCells(m.c, 'aOff', items, 2000); m.d.visible = m.c.visible = true; count(m.c, triCount(src)); stats.draws++;
         }
       },
     };
@@ -696,8 +742,9 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     projView.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     frustum.setFromProjectionMatrix(projView);
     // widen the view test a little (both eyes, head turning between updates)
-    for (const p of frustum.planes) p.constant += 4;
-    cullOn = U.uCollapse.value < 0.02;
+    const inTransition = U.uCollapse.value > 0.02;
+    for (const p of frustum.planes) p.constant += inTransition ? 25 : 4;
+    cullOn = !inTransition || U.uCollapseKind.value !== 0;   // only the mirror fold brings things from behind you into view
     if (cur.meshes.length) cur.meshes.forEach(m => (m.visible = true));
     cur.update();
   }

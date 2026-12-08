@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=31';
-import * as SH from './shaders.js?v=31';
-import { createWorlds } from './worlds.js?v=31';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=32';
+import * as SH from './shaders.js?v=32';
+import { createWorlds } from './worlds.js?v=32';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -712,7 +712,7 @@ function diagSend(kind) {
   if (!diagOn()) return;
   const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
   const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
-  const body = { kind, v: 31, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+  const body = { kind, v: 32, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
     fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
     rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
     q: +perf.res.toFixed(3), detail: +perf.detail().toFixed(2), bgRes: +perf.bgRes().toFixed(2), fov: +perf.fov().toFixed(2), lite: perf.lite(), safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3),
@@ -1252,6 +1252,7 @@ function frame() {
 
   sky.position.copy(head); lobbyBg.position.copy(head);
   vignetteMat.uniforms.uAmt.value = renderer.xr.isPresenting && state.comfort ? THREE.MathUtils.clamp((state.curSpeed + (CHAPTERS[state.chapter].reality ? state.rideSpeed * 1.5 : 0) - 2.5) / 9, 0, 0.75) : 0;
+  vignette.visible = vignetteMat.uniforms.uAmt.value > 0.002;   // a full-screen layer: only draw it when it shows
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
