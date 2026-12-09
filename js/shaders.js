@@ -50,18 +50,15 @@ export const COMMON = /* glsl */`
   vec2 pathXY(float z){ return vec2((sin(z*0.031)*9.0 + sin(z*0.011)*14.0)*uPathAmp, sin(z*0.023)*3.5*uPathBob + 1.6 + uPathLift) + uPathOff; }
 
   // ------------------------------- skies -------------------------------
-  vec3 skyKaleido(vec3 d){
+  // glowing clouds of gas drifting through space, bright where they fold (smooth everywhere: no seams, no lines)
+  vec3 skyNebula(vec3 d){
     float t = uTime;
-    float a = atan(d.z, d.x) + t*0.03;
-    float r = acos(clamp(d.y, -1.0, 1.0));
-    float seg = TAU/8.0;
-    a = abs(mod(a, seg) - seg*0.5);
-    vec2 q = vec2(cos(a), sin(a)) * r * (0.85 - 0.06*kick());
-    float acc = 0.0;
-    vec2 k = vec2(0.80 + 0.07*sin(t*0.07), 0.60 + 0.06*cos(t*0.051));
-    for(int i=0;i<7;i++){ q = abs(q)/max(dot(q,q), 1e-3) - k; acc += exp(-abs(length(q) - 1.0)*4.0); }
-    acc = clamp(acc*0.32, 0.0, 1.6);
-    return dpal(acc*0.45 + r*0.18 + t*0.012 + uHue) * smoothstep(0.0, 1.2, acc) * 1.1;
+    vec3 q = d*1.6;
+    float w = fbm(q + vec3(0.0, t*0.010, t*0.008));
+    float n = fbm(q*1.8 + w*2.2 + vec3(t*0.006));
+    float fil = pow(max(1.0 - abs(n*2.0 - 1.0), 0.0), 5.0);
+    vec3 a = dpal(n*0.8 + uHue), b = dpal(w*0.7 + uHue + 0.45);
+    return mix(a, b, smoothstep(0.3, 0.7, w))*pow(n, 1.5)*1.15 + a*fil*0.3;
   }
   vec3 skyAurora(vec3 d){
     vec3 q = d*2.2; float t = uTime;
@@ -70,16 +67,14 @@ export const COMMON = /* glsl */`
     float v  = fbm(q + w2*3.2);
     return pal(v*1.5 + t*0.01 + uHue, vec3(.5), vec3(.5), vec3(1.0,0.9,0.8), vec3(0.55,0.2,0.75)) * (0.2 + 1.2*v*v);
   }
-  vec3 skyJulia(vec3 d){
+  // long ribbons of coloured silk rippling slowly across the whole sky
+  vec3 skySilk(vec3 d){
     float t = uTime;
-    vec2 z = d.xz / (1.0 + abs(d.y)) * 1.15;
-    z = rot(t*0.01) * z;
-    vec2 c = vec2(-0.745 + 0.035*sin(t*0.045), 0.11 + 0.045*cos(t*0.033));
-    float it = 0.0, m2 = 0.0;
-    for(int i=0;i<40;i++){ z = vec2(z.x*z.x - z.y*z.y, 2.0*z.x*z.y) + c; m2 = dot(z,z); if(m2 > 64.0) break; it += 1.0; }
-    float sm = it - log2(log2(max(m2, 1.0001))) + 4.0;
-    if(it >= 39.0) return dpal(length(z)*0.8 + t*0.01 + uHue + 0.5) * 0.3;
-    return dpal(sqrt(sm)*0.35 + t*0.01 + uHue) * (0.45 + 0.8*smoothstep(0.0, 14.0, sm));
+    float w = fbm(d*2.0 + vec3(t*0.02, 0.0, -t*0.015));
+    float v = sin(dot(d, vec3(0.28, 0.93, 0.19))*7.0 + w*5.0 + t*0.15);
+    float v2 = sin(dot(d, vec3(-0.66, 0.44, 0.61))*5.0 + w*4.0 - t*0.11);
+    float band = 0.5 + 0.25*v + 0.25*v2;
+    return dpal(band*0.6 + w*0.3 + uHue)*(0.22 + 0.95*band*band);
   }
   vec3 skyVoid(vec3 d){
     float n = fbm(d*3.0 + vec3(uTime*0.02));
@@ -90,9 +85,9 @@ export const COMMON = /* glsl */`
   // hypnotic spiral around the direction of travel
   vec3 skySpiral(vec3 d){
     float a = atan(d.y, d.x);
-    float lr = log(acos(clamp(-d.z, -1.0, 1.0)) + 0.02);
-    float s1 = sin(a*5.0 + lr*8.0 - uTime*1.1);
-    float s2 = sin(a*3.0 - lr*5.0 + uTime*0.7);
+    float ang = acos(clamp(-d.z, -1.0, 1.0)), lr = log(ang + 0.02), calm = smoothstep(0.03, 0.35, ang);
+    float s1 = sin(a*5.0 + lr*8.0 - uTime*1.1)*calm;
+    float s2 = sin(a*3.0 - lr*5.0 + uTime*0.7)*calm;
     return dpal(s1*0.25 + s2*0.2 + lr*0.2 + uHue) * (0.35 + 0.65*(0.5 + 0.5*s1*s2)) * 1.1;
   }
   // classic liquid plasma
@@ -102,9 +97,9 @@ export const COMMON = /* glsl */`
     return rainbow(v*0.22 + uHue) * (0.55 + 0.25*sin(v*3.0));
   }
   vec3 skyN(int s, vec3 d){
-    if(s == 1) return skyKaleido(d);
+    if(s == 1) return skyNebula(d);
     if(s == 2) return skyAurora(d);
-    if(s == 3) return skyJulia(d);
+    if(s == 3) return skySilk(d);
     if(s == 4) return skySpiral(d);
     if(s == 5) return skyPlasma(d);
     return skyVoid(d);
@@ -439,6 +434,24 @@ export const COMMON = /* glsl */`
     col = mix(col, vec3(0.55, 0.45, 0.55), smoothstep(0.0, -0.2, rd.y));
     float sd = max(dot(rd, sun), 0.0);
     col += vec3(1.0, 0.55, 0.25)*pow(sd, 6.0)*0.55 + vec3(1.0, 0.92, 0.75)*pow(sd, 1200.0)*8.0;
+    // a huge pale moon hanging over the sea to the left, lit from the sunset side (it shows in the water too)
+    {
+      vec3 mz = normalize(vec3(-0.5, 0.27, -0.82)); const float MR = 0.13;
+      float cm = dot(rd, mz);
+      if(cm > 0.96){
+        vec3 mx = normalize(cross(vec3(0.0, 1.0, 0.0), mz)), my = cross(mz, mx);
+        vec2 q = vec2(dot(rd, mx), dot(rd, my))/sin(MR); float r2 = dot(q, q), r = sqrt(r2);
+        col += vec3(0.9, 0.85, 1.0)*exp(-max(r - 1.0, 0.0)*5.0)*0.035;                      // a faint glow round it
+        if(r < 1.02){
+          vec3 n = mx*q.x + my*q.y - mz*sqrt(max(1.0 - r2, 0.0));
+          float lit = smoothstep(-0.15, 0.35, dot(n, normalize(-mx*0.85 - mz*0.45 + my*0.2)));   // (lit from the sun's side)
+          float maria = smoothstep(0.42, 0.62, fbm(vec3(q*2.3, 7.1))), crat = fbm(vec3(q*9.0, 2.3));
+          vec3 mc = vec3(0.97, 0.95, 1.0)*(0.82 - 0.22*maria + 0.12*(crat - 0.5));
+          float a = smoothstep(1.02, 0.985, r)*(0.45 + 0.55*smoothstep(-0.02, 0.25, rd.y));      // paler low in the haze
+          col += mc*(0.04 + 0.85*lit)*a;   // a daytime moon: only light added, its night side is just sky
+        }
+      }
+    }
     if(rd.y > 0.005){
       vec2 cp = rd.xz/(rd.y + 0.05)*0.35;
       cp = rot(b*b*length(cp)*1.8 - b*uTime*0.05) * cp;
@@ -731,7 +744,8 @@ export const eyeVert = /* glsl */`
   }`;
 export const eyeFrag = /* glsl */`
   precision highp float;
-  uniform float uTime, uHue, uKick, uIntensity;
+  uniform float uTime, uHue, uKick, uIntensity, uFog, uSkyF;
+  uniform samplerCube tSkyA, tSkyB;   // the world's sky, for the haze they emerge from
   varying vec3 vL; varying vec3 vCamL; varying vec3 vN; varying vec3 vW; varying vec3 vSeed;
   #define TAU 6.2831853
   const vec3 KEY = vec3(0.3487, 0.8468, 0.3985);
@@ -771,7 +785,8 @@ export const eyeFrag = /* glsl */`
   void main(){
     vec3 P = normalize(vL);
     vec3 V = normalize(P - vCamL);                 // view ray in the eye's own space
-    float seed = vSeed.r, blink = vSeed.g;
+    // instance colour: r = seed (+10: the dive eye, whose pupil holds still), g = blink, b = how far out of the haze
+    float steady = step(5.0, vSeed.r), seed = vSeed.r - 10.0*steady, blink = vSeed.g;
     vec3 n = normalize(vN), v = normalize(cameraPosition - vW);
     float ndv = max(dot(n, v), 0.0), ndl = dot(n, KEY);
     vec3 keyC = vec3(1.0, 0.93, 0.85)*2.4;
@@ -791,7 +806,7 @@ export const eyeFrag = /* glsl */`
       vec3 R = refract(V, P, 0.75);
       float tz = (0.72 - P.z)/min(R.z, -0.05);
       vec3 hp = P + R*tz;
-      vec3 ir = irisCol(hp.xy, seed, vSeed.b);
+      vec3 ir = irisCol(hp.xy, seed, steady);
       float lightIn = 0.3 + 0.7*max(dot(n, KEY), 0.0);
       col = mix(col, ir*lightIn*2.0, corneaMix);
     }
@@ -825,7 +840,12 @@ export const eyeFrag = /* glsl */`
     }
 
     col = aces(col*1.25*uIntensity);
-    gl_FragColor = vec4(pow(col, vec3(1.0/2.2)), 1.0);
+    col = pow(col, vec3(1.0/2.2));
+    // the world's haze: far away an eye is only a shape in the mist, and it opens up out of it
+    vec3 rd = -v; float d = length(vW - cameraPosition);
+    vec3 bg = mix(textureCube(tSkyA, rd).rgb, textureCube(tSkyB, rd).rgb, uSkyF);
+    col = mix(bg, col, exp(-d*uFog*0.8)*vSeed.b);
+    gl_FragColor = vec4(col, 1.0);
   }`;
 
 // ---------------------------------------------------------------------------
@@ -997,13 +1017,16 @@ export const planetFrag = /* glsl */`
     vec3 base, atm;
     if(uKind < 0.5){
       // gas giant: swirling bands, a big storm
-      float lat = p.y + 0.06*fbm(p*5.0 + s + vec3(uTime*0.004, 0.0, 0.0));
-      float b = 0.5 + 0.5*sin(lat*22.0 + s), b2 = fbm(vec3(lat*40.0, p.x*3.0 + uTime*0.003, s));
-      base = mix(pal(uHue*0.25 + uSeed + 0.08), pal(uHue*0.25 + uSeed + 0.42)*0.9, b)*(0.65 + 0.55*b2);
+      // (warm cream and amber, or a pale ice giant: real planet colours, soft bands)
+      float lat = p.y + 0.08*fbm(p*3.0 + s + vec3(uTime*0.004, 0.0, 0.0));
+      float b = 0.5 + 0.5*sin(lat*11.0 + s), b2 = fbm(vec3(lat*14.0, p.x*2.0 + uTime*0.003, s));
+      bool ice = uSeed > 0.6;
+      vec3 c1 = ice ? vec3(0.62, 0.8, 0.86) : vec3(0.9, 0.78, 0.6), c2 = ice ? vec3(0.42, 0.6, 0.74) : vec3(0.68, 0.48, 0.32);
+      base = mix(c1, c2, smoothstep(0.2, 0.8, b))*(0.8 + 0.25*b2);
       vec3 sc = normalize(vec3(0.6, -0.25, 0.75));
-      float st = smoothstep(0.32, 0.0, length(p - sc)*(1.0 + 0.4*sin(atan(p.x - sc.x, p.y - sc.y)*3.0 + length(p - sc)*30.0)));
-      base = mix(base, pal(uHue*0.25 + uSeed + 0.7)*1.1, st*0.8);
-      atm = pal(uHue*0.25 + uSeed + 0.1)*0.6;
+      float st = smoothstep(0.28, 0.05, length(p - sc));
+      base = mix(base, ice ? vec3(0.85, 0.93, 0.97) : vec3(0.86, 0.5, 0.36), st*0.6);
+      atm = ice ? vec3(0.45, 0.7, 0.85)*0.6 : vec3(0.9, 0.75, 0.55)*0.45;
     } else if(uKind < 1.5){
       // moon: grey dust, dark seas and craters
       float m = fbm(p*3.0 + s), c = 0.0;
@@ -1019,7 +1042,7 @@ export const planetFrag = /* glsl */`
       atm = vec3(0.35, 0.6, 1.0);
     }
     float ndl = dot(N, uSun);
-    vec3 col = base*(max(ndl, 0.0)*1.15 + 0.025);                        // a hard terminator, as in space
+    vec3 col = base*(smoothstep(-0.12, 0.35, ndl)*max(ndl + 0.12, 0.0)*1.05 + 0.025);   // a soft edge between day and night
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
     col += atm*rim*smoothstep(-0.3, 0.4, ndl)*1.4;                        // a thin glowing atmosphere on the lit side
     gl_FragColor = vec4(col, uVis);
@@ -1034,13 +1057,13 @@ export const planetRingFrag = /* glsl */`
 ` + PLANET_NOISE + /* glsl */`
   void main(){
     float x = (vR - uR.x)/(uR.y - uR.x);
-    float bands = 0.55 + 0.45*sin(x*60.0 + uSeed*20.0)*sin(x*23.0 + uSeed*7.0);
+    float bands = 0.7 + 0.3*sin(x*31.0 + uSeed*20.0)*sin(x*13.0 + uSeed*7.0);
     float a = smoothstep(0.0, 0.05, x)*smoothstep(1.0, 0.85, x)*bands*(1.0 - 0.8*smoothstep(0.42, 0.45, x)*smoothstep(0.5, 0.47, x));
     // the planet's shadow across the rings
     vec3 oc = vW - vC;
     float b = dot(oc, uSun), h = b*b - dot(oc, oc) + uPR*uPR;
-    float lit = (h > 0.0 && -b - sqrt(h) > 0.0) ? 0.08 : 1.0;
-    vec3 col = mix(pal(uHue*0.25 + uSeed + 0.1), vec3(0.9, 0.85, 0.75), 0.5)*(0.25 + 0.75*lit);
+    float lit = (h > 0.0 && -b > 0.0) ? 1.0 - 0.9*smoothstep(0.0, uPR*uPR*0.08, h) : 1.0;   // the planet's shadow, soft-edged
+    vec3 col = (uSeed > 0.6 ? vec3(0.8, 0.88, 0.92) : vec3(0.92, 0.84, 0.7))*(0.25 + 0.75*lit);
     gl_FragColor = vec4(col, a*0.85*uVis);
   }`;
 

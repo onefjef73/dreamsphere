@@ -107,6 +107,9 @@ function surfaceNets(f, ox, oy, oz, nx, ny, nz, h, aoScale) {
 }
 
 self.onmessage = e => {
+  try { build(e); } catch (err) { self.postMessage({ id: e.data.id, world: e.data.world, lods: null, error: String(err) }); }   // (never leave a world waiting)
+};
+function build(e) {
   const { id, world, dna, lods, blocks, cell, iso, aoScale } = e.data;
   const f = world === 1 ? fieldCoral() : world === 3 ? fieldMbox(dna[0], 0) : world === 6 ? fieldApollo(dna[0], 0) : fieldKifs(dna, 0);
   const out = [], transfer = [];
@@ -126,4 +129,4 @@ self.onmessage = e => {
     out.push(lod);
   }
   self.postMessage({ id, world, lods: out }, transfer);
-};
+}

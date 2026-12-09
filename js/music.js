@@ -39,7 +39,7 @@ export class Music {
   r(a = 0, b = 1) { return a + (b - a) * Math.random(); }
   pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
   deg(d) { const sc = SCALES[this.scale], n = sc.length, o = Math.floor(d / n); return this.root + sc[((d % n) + n) % n] + 12 * o; }
-  get sd() { return 60 / this.bpm / 4; }
+  get sd() { return 60 / (this.bpm * (this.slowed ? 0.55 : 1)) / 4; }
 
   // ------------------------------------------------------------------ setup
   init() {
@@ -52,13 +52,13 @@ export class Music {
     const mud = ctx.createBiquadFilter(); mud.type = 'peaking'; mud.frequency.value = 300; mud.Q.value = 0.9; mud.gain.value = -3.5;
     const lows = ctx.createBiquadFilter(); lows.type = 'lowshelf'; lows.frequency.value = 75; lows.gain.value = 2.5;
     const pres = ctx.createBiquadFilter(); pres.type = 'peaking'; pres.frequency.value = 2800; pres.Q.value = 0.8; pres.gain.value = 2.5;
-    const air = ctx.createBiquadFilter(); air.type = 'highshelf'; air.frequency.value = 6500; air.gain.value = 6;
+    const air = ctx.createBiquadFilter(); air.type = 'highshelf'; air.frequency.value = 7000; air.gain.value = 3;   // (less fizz: bright noise came across as static)
     const glue = ctx.createDynamicsCompressor();
     glue.threshold.value = -18; glue.knee.value = 10; glue.ratio.value = 2; glue.attack.value = 0.02; glue.release.value = 0.16;
     const makeup = this.makeup = ctx.createGain(); makeup.gain.value = 1.3;
     const sat = ctx.createWaveShaper(), sc = new Float32Array(2048);
     for (let i = 0; i < 2048; i++) { const x = i / 1023.5 - 1; sc[i] = Math.tanh(x * 1.3) / Math.tanh(1.3); }
-    sat.curve = sc; sat.oversample = '2x';
+    sat.curve = sc; sat.oversample = 'none';
     const lim = ctx.createDynamicsCompressor();
     lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.08;
     this.out = ctx.createGain(); this.out.gain.value = 0;
@@ -67,9 +67,9 @@ export class Music {
     const exHp = ctx.createBiquadFilter(); exHp.type = 'highpass'; exHp.frequency.value = 2200;
     const exSat = ctx.createWaveShaper(), ec = new Float32Array(1024);
     for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; ec[i] = Math.tanh(x * 6); }
-    exSat.curve = ec; exSat.oversample = '2x';
+    exSat.curve = ec; exSat.oversample = 'none';
     const exHp2 = ctx.createBiquadFilter(); exHp2.type = 'highpass'; exHp2.frequency.value = 5000;
-    const exG = ctx.createGain(); exG.gain.value = 0.16;
+    const exG = ctx.createGain(); exG.gain.value = 0.07;
     air.connect(exHp).connect(exSat).connect(exHp2).connect(exG).connect(glue);
     const wDelay = ctx.createDelay(0.1); wDelay.delayTime.value = 0.015;
     const wl = ctx.createOscillator(); wl.frequency.value = 0.37;
@@ -78,12 +78,10 @@ export class Music {
     this.mf = ctx.createBiquadFilter(); this.mf.type = 'lowpass'; this.mf.frequency.value = 18000; this.mf.Q.value = 2;
     this.bus = ctx.createGain(); this.bus.gain.value = 0.75;
     this.bus.connect(this.mf).connect(wDelay).connect(comp);
-    // bit-crush bus for glitch sounds
-    const crush = ctx.createWaveShaper(), n = 2048, curve = new Float32Array(n);
-    for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; curve[i] = Math.round(x * 5) / 5; }
-    crush.curve = curve; this.gbus = ctx.createGain(); this.gbus.gain.value = 0.8; this.gbus.connect(crush).connect(this.bus);
+    // (the old bit-crush bus: its quantised sound came across as static, so those sounds now play clean)
+    this.gbus = ctx.createGain(); this.gbus.gain.value = 0.8; this.gbus.connect(this.bus);
     // reverb
-    const conv = ctx.createConvolver(); conv.buffer = this.makeHall(ctx, 3.2);
+    const conv = ctx.createConvolver(); conv.buffer = this.makeHall(ctx, 2.6);
     const rvHp = ctx.createBiquadFilter(); rvHp.type = 'highpass'; rvHp.frequency.value = 220;   // keep the low end dry and tight
     const rvLp = ctx.createBiquadFilter(); rvLp.type = 'lowpass'; rvLp.frequency.value = 9000;
     this.rev = ctx.createGain(); this.rev.gain.value = 0.55; this.rev.connect(rvHp).connect(rvLp).connect(conv).connect(comp);
@@ -123,7 +121,7 @@ export class Music {
     const s2g = ctx.createGain(); s2g.gain.value = 0.18;
     const subSh = ctx.createWaveShaper(), sv = new Float32Array(1024);
     for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; sv[i] = Math.tanh(x * 2.4); }
-    subSh.curve = sv; subSh.oversample = '2x';
+    subSh.curve = sv; subSh.oversample = 'none';
     const subLp = ctx.createBiquadFilter(); subLp.type = 'lowpass'; subLp.frequency.value = 260; subLp.Q.value = 0.5;
     this.subG = ctx.createGain(); this.subG.gain.value = 0;
     so.connect(subSh); so2.connect(s2g).connect(subSh); subSh.connect(subLp).connect(this.subG).connect(this.duck);
@@ -218,7 +216,7 @@ export class Music {
     s.stutter = Array.from({ length: L }, () => rnd() < 0.12);
     s.percLen = this.pick([5, 7, 9, 11, 13]);
     s.perc = euclid(Math.max(2, Math.round(s.percLen * this.r(0.3, 0.6))), s.percLen, Math.floor(rnd() * 3));
-    s.percVoice = this.pick(['tick', 'wood', 'zap', 'drip']);
+    s.percVoice = this.pick(['tick', 'wood', 'drip', 'wood']);   // (no square-wave 'zap': it crackled)
     s.dubKick2 = rnd() < 0.5;
     s.bass = kind === 'break' ? this.pick(['drone', 'none']) : this.pick(S.bass);
     s.acid = Array.from({ length: 16 }, () => ({ on: rnd() < 0.7, d: this.pick([0, 0, 0, 2, 4, 7, -3, 1, 5]), oct: rnd() < 0.2 ? 1 : 0, slide: rnd() < 0.3, acc: rnd() < 0.3 }));
@@ -262,7 +260,7 @@ export class Music {
       this.wDepth.gain.setTargetAtTime(0.0003 + b * b * 0.007, now, 1);
     }
     if (this.next < now - 0.5) this.next = now + 0.05;
-    while (this.next < now + 0.15) {
+    while (this.next < now + 0.4) {
       if (this.barStep === 0 && (!this.section || this.forceNew || this.sectionBar >= this.section.bars)) this.newSection();
       const i = this.barStep;
       let t = this.next;
@@ -525,12 +523,15 @@ export class Music {
   }
   acidNote(t, midi, slide, acc) {
     const a = this.acid, f = mtof(midi), sd = this.sd;
-    a.o.frequency.cancelScheduledValues(t);
-    if (slide) a.o.frequency.setTargetAtTime(f, t, 0.035); else a.o.frequency.setValueAtTime(f, t);
-    a.f.frequency.cancelScheduledValues(t);
-    a.f.frequency.setValueAtTime(250 + (acc ? 3200 : 1400) * (0.4 + this.energy * 0.6), t);
-    a.f.frequency.setTargetAtTime(220, t + 0.01, acc ? 0.12 : 0.06);
-    a.g.gain.cancelScheduledValues(t);
+    // (every change glides from wherever the sound is right now: an instant jump of this sharp filter clicked,
+    // and a run of clicks came across as static)
+    const hold = p => (p.cancelAndHoldAtTime ? p.cancelAndHoldAtTime(t) : p.cancelScheduledValues(t));
+    hold(a.o.frequency);
+    if (slide) a.o.frequency.setTargetAtTime(f, t, 0.035); else a.o.frequency.setTargetAtTime(f, t, 0.002);
+    hold(a.f.frequency);
+    a.f.frequency.setTargetAtTime(250 + (acc ? 3200 : 1400) * (0.4 + this.energy * 0.6), t, 0.003);
+    a.f.frequency.setTargetAtTime(220, t + 0.012, acc ? 0.12 : 0.06);
+    hold(a.g.gain);
     a.g.gain.setTargetAtTime(acc ? 0.15 : 0.1, t, 0.004);
     a.g.gain.setTargetAtTime(0, t + sd * (slide ? 0.98 : 0.7), 0.02);
   }
@@ -705,17 +706,53 @@ export class Music {
     this.mf.frequency.setTargetAtTime(on ? 700 : 18000, this.ctx.currentTime, on ? 0.6 : 0.4);
     this.applyWarble();
   }
-  portalSound() {
+  // the portal coming at you: air rushing in, rising, for the last second and a half before you go through
+  portalApproach(dur = 1.6) {
     if (!this.ctx) return; const t = this.now(), c = this.ctx;
-    // tape-stop dip, whoosh, then a sub drop as the new world begins
-    this.mf.frequency.setTargetAtTime(250, t, 0.15); this.mf.frequency.setTargetAtTime(18000, t + 0.9, 0.08);
-    const f = c.createBiquadFilter(), g = c.createGain(), s = c.createBufferSource();
-    s.buffer = this.noise; s.loop = true; f.type = 'bandpass'; f.Q.value = 3;
-    f.frequency.setValueAtTime(250, t); f.frequency.exponentialRampToValueAtTime(7000, t + 0.9);
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.3, t + 0.8); g.gain.linearRampToValueAtTime(0, t + 1.0);
-    s.connect(f).connect(g); g.connect(this.rev); g.connect(this.mixIn); s.start(t); s.stop(t + 1.1);
-    const o = c.createOscillator(), og = c.createGain();
-    o.frequency.setValueAtTime(70, t + 0.9); o.frequency.exponentialRampToValueAtTime(26, t + 2.6);
-    this.env(og, t + 0.9, 0.8, 0.01, 1.8); o.connect(og).connect(this.bus); o.start(t + 0.9); o.stop(t + 2.8);
+    for (const pan of [-0.6, 0.6]) {
+      const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), p = c.createStereoPanner();
+      s.buffer = this.noise; s.loop = true; s.playbackRate.value = pan < 0 ? 0.9 : 1.1;
+      f.type = 'bandpass'; f.Q.value = 1.3; f.frequency.setValueAtTime(160, t); f.frequency.exponentialRampToValueAtTime(2600, t + dur);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.32, t + dur); g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.12);
+      p.pan.value = pan; s.connect(f).connect(g).connect(p); p.connect(this.mixIn); p.connect(this.rev);
+      s.start(t, Math.random()); s.stop(t + dur + 0.2);
+    }
+    const o = c.createOscillator(), og = c.createGain();   // the low pull
+    o.frequency.setValueAtTime(34, t); o.frequency.exponentialRampToValueAtTime(70, t + dur);
+    og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.45, t + dur); og.gain.linearRampToValueAtTime(0.0001, t + dur + 0.1);
+    o.connect(og).connect(this.mixIn); o.start(t); o.stop(t + dur + 0.15);
+  }
+  // through: a deep boom you feel, and the rush of air sweeping past and away behind you
+  portalCross() {
+    if (!this.ctx) return; const t = this.now(), c = this.ctx;
+    this.mf.frequency.cancelScheduledValues(t); this.mf.frequency.setTargetAtTime(380, t, 0.03); this.mf.frequency.setTargetAtTime(this.slowed ? 700 : 18000, t + 0.35, 0.35);
+    // boom: a falling sub with a little grit so the headset's own speakers carry it too
+    const sh = c.createWaveShaper(), cv = new Float32Array(512);
+    for (let i = 0; i < 512; i++) { const x = i / 255.5 - 1; cv[i] = Math.tanh(x * 2.5); } sh.curve = cv;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320;
+    const bg = c.createGain(); bg.gain.setValueAtTime(0.0001, t); bg.gain.linearRampToValueAtTime(0.95, t + 0.02); bg.gain.exponentialRampToValueAtTime(0.0008, t + 2.4);
+    for (const [type, f0, f1, lvl] of [['sine', 62, 27, 1], ['triangle', 124, 54, 0.35]]) {
+      const o = c.createOscillator(), og = c.createGain(); o.type = type; og.gain.value = lvl;
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + 1.8);
+      o.connect(og).connect(sh); o.start(t); o.stop(t + 2.5);
+    }
+    sh.connect(lp).connect(bg).connect(this.mixIn);
+    // the rush past: bright to dark, sweeping from in front of you round to behind
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), p = c.createStereoPanner();
+    s.buffer = this.noise; s.loop = true;
+    f.type = 'lowpass'; f.Q.value = 0.9; f.frequency.setValueAtTime(7000, t); f.frequency.exponentialRampToValueAtTime(260, t + 1.4);
+    g.gain.setValueAtTime(0.42, t); g.gain.exponentialRampToValueAtTime(0.0008, t + 1.6);
+    p.pan.setValueAtTime(-0.5, t); p.pan.linearRampToValueAtTime(0.6, t + 1.2);
+    s.connect(f).connect(g).connect(p); p.connect(this.mixIn); p.connect(this.rev); s.start(t, Math.random()); s.stop(t + 1.7);
+    this.gong(t + 0.05, 0.22);
+  }
+  // Y: time slows (a tape winding down) / speeds back up
+  slowSound(on) {
+    if (!this.ctx) return; const t = this.now(), c = this.ctx;
+    const o = c.createOscillator(), g = c.createGain(), f = c.createBiquadFilter();
+    o.type = 'sawtooth'; f.type = 'lowpass'; f.frequency.value = 900;
+    o.frequency.setValueAtTime(on ? 330 : 55, t); o.frequency.exponentialRampToValueAtTime(on ? 45 : 330, t + 0.9);
+    this.env(g, t, 0.12, 0.02, 0.95); o.connect(f).connect(g); g.connect(this.mixIn); g.connect(this.rev); o.start(t); o.stop(t + 1.1);
+    this.reverseSwell(t, 0.7, this.deg(on ? 0 : 7) + 12);
   }
 }

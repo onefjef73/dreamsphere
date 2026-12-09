@@ -17,7 +17,7 @@ const hash2 = (x, y) => fract(Math.sin(x * 127.1 + y * 311.7) * 43758.5453);
 let SHARED = null;
 function shared() {
   if (SHARED) return SHARED;
-  const worker = new Worker(new URL('./meshgen-worker.js?v=34', import.meta.url));
+  const worker = new Worker(new URL('./meshgen-worker.js?v=35', import.meta.url));
   const pending = new Map();
   worker.onmessage = e => { const cb = pending.get(e.data.id); pending.delete(e.data.id); if (cb) cb(e.data); };
   const warmRT = new THREE.WebGLRenderTarget(4, 4), warmScene = new THREE.Scene(), warmCam = new THREE.OrthographicCamera();
@@ -35,7 +35,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   const COMMON_M = SH.COMMON.split('cameraPosition').join('uHead');   // shapes deform around the head, the same for both eyes
   const HEAD = 'precision highp float;\n' + SH.UNI + /* glsl */`
   uniform samplerCube tSkyA, tSkyB; uniform float uSkyF;   // the sky (two cube maps, cross-faded), for the haze
-  uniform float uCarve, uCap, uZ0, uY0, uBulbShift, uGlow, uUpper, uRange, uAppear;
+  uniform float uCarve, uCap, uZ0, uY0, uYH, uGlow, uUpper, uRange, uAppear;
   uniform float uRound;   // 1 = spheres: the exact round outline is traced per pixel inside a slightly larger polyhedron
   varying vec3 vPos; varying vec3 vQ; varying vec3 vN; varying float vAO; varying vec3 vAux; varying float vRad;
   // lighting computed per vertex (the Quest can't afford it per pixel at full resolution)
@@ -44,7 +44,11 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   varying vec3 vF0;      // base reflectance
   varying vec3 vAcc;     // the world's accent colour here
   varying vec2 vMat;     // roughness, shadow
-` + COMMON_M;
+` + COMMON_M + /* glsl */`
+  // how the world's colours drift through space: in soft, winding swirls (straight bands read as hard lines across
+  // big flat walls)
+  float hueField(vec3 q){ return 0.33*(sin(q.x*0.045 + sin(q.z*0.03)) + sin(q.y*0.06 + 1.3*sin(q.x*0.035)) + sin(q.z*0.04 + 1.2*sin(q.y*0.05))); }
+`;
   const VHEAD = 'invariant gl_Position;\n' + HEAD + /* glsl */`
   // the portal collapse, applied to geometry (approximate inverse of collapseP)
   vec3 collapseInv(vec3 p){
@@ -82,11 +86,11 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   void shadeV(vec3 p, vec3 q, vec3 n, float ao){
     vec3 dv = p - uHead; float t = length(dv); vec3 rd = dv/max(t, 1e-4);
     if(dot(n, rd) > 0.0 && uCap < 0.5) n = -n;
-    float f = dot(q, vec3(0.03, 0.05, 0.02)) + uTime*0.02 + uHue + float(uW)*0.17;
+    float f = hueField(q) + uTime*0.02 + uHue + float(uW)*0.17;
     vec3 acc = lin(dpal(f + 0.4));
     float ndv = max(dot(n, -rd), 0.0);
     Mat m = material(q/uScale, n, f, ndv);
-    if(uW == 9 || uW == 2 || uW == 0 || uW == 4 || uW == 6) m.emit = vec3(0.0);   // fine-grained glows: drawn per pixel instead
+    if(uW == 9 || uW == 2 || uW == 0 || uW == 4 || uW == 6 || uW == 1 || uW == 3 || uW == 5) m.emit = vec3(0.0);   // patterned glows: drawn per pixel instead (per vertex they'd show the mesh's polygons)
     float sh = mix(0.55, 1.0, ao);
     float ndl = dot(n, KEY);
     float diff = max((ndl + m.sss)/(1.0 + m.sss), 0.0);
@@ -102,9 +106,18 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
     vF0 = mix(vec3(0.04), m.alb, m.metal);
     vAcc = acc; vMat = vec2(m.rough, sh);
   }
+  uniform float uCullIn;   // (cut pieces) how deep inside the flight corridor a vertex must be for its triangles to be dropped
   void outV(vec3 s, vec3 n, float ao, vec3 aux){
     vPos = deform(s, n); vQ = s; vN = n; vAO = ao; vAux = aux;
-    shadeV(vPos, s, n, ao);
+    if(uCarve > 0.5 && uPathOn > 0.5 && uCullIn > 0.0){
+      // well inside the corridor every triangle round this vertex is cut away anyway: collapse it out of view, so the
+      // GPU never draws (and then throws away) the layers of fractal that fill the corridor
+      float room = uCorridor*(1.0 + uChamber*(0.5 + 0.5*sin(vPos.z*0.021 + 1.3*sin(vPos.z*0.007))));
+      if(room - length((vPos.xy - pathXY(vPos.z))*vec2(1.0, 1.25)) > uCullIn){ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    }
+#ifndef DEPTH_PASS
+    shadeV(vPos, s, n, ao);   // (the depth pass needs only the position)
+#endif
     gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
   }
 `;
@@ -122,15 +135,11 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
     return room - length((vPos.xy - pathXY(vPos.z))*vec2(1.0, 1.25)) > 0.0;
   }
   void main(){
-#ifdef TILE_FADE
-    { // this piece is half-way between two detail levels: each keeps a complementary half of the pixels
-      float dd = fract(52.9829189*fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-      float f = vAux.x;
-      if(f > 0.0 ? dd >= f : dd < 1.0 + f) discard;
-    }
-#endif
+#ifdef DEPTH_PASS
     // depth pass of the dense worlds: only the corridor cut, no shading; the colour pass then shades each pixel once
-    if(uDepthOnly > 0.5){ if(uCarve > 0.5 && cutAway()) discard; gl_FragColor = vec4(0.0); return; }
+    if(uCarve > 0.5 && cutAway()) discard;
+    gl_FragColor = vec4(0.0); return;
+#endif
     if(uCarve > 1.5 && cutAway()) discard;   // (cut pieces without a depth pass)
     vec3 dv = vPos - cameraPosition; float t = length(dv); vec3 rd = dv/t;
     vec3 n = normalize(vN);
@@ -160,12 +169,18 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
     vec3 surf = diffC + vRefl*F + D*F*vec3(2.6, 2.42, 2.21)*vMat.y*max(ndl, 0.0)*0.25;
     if(uW == 9) surf += vAcc*pow(0.5 + 0.5*sin(vQ.y/uScale*6.0 - uTime*2.0), 40.0)*2.2;   // the staircases' light lines
     if(uW == 0 || uW == 6 || uW == 4){
-      float f = dot(vQ, vec3(0.03, 0.05, 0.02)) + uTime*0.02 + uHue + float(uW)*0.17, k = kick();
+      float f = hueField(vQ) + uTime*0.02 + uHue + float(uW)*0.17, k = kick();
       if(uW == 0) surf += lin(rainbow(ndv*2.0 + f*3.0))*pow(1.0 - ndv, 3.0)*(0.4 + 1.5*k);       // pearl orbs' rainbow rims
       else if(uW == 6) surf += lin(rainbow(ndv*1.5 + f*2.0))*pow(1.0 - ndv, 4.0)*1.4;           // black glass foam's rims
       else surf += vAcc*smoothstep(0.62, 0.72, noise(vQ/uScale*2.5))*(1.5 + 3.0*k);             // the forest's glowing spots
     }
     if(uW == 2) surf += vAcc*pow(0.5 + 0.5*sin(vQ.z*1.4 - uTime*3.0), 30.0)*3.5;           // the tunnel's light bands
+    if(uW == 1 || uW == 3 || uW == 5){   // glowing spots and veins, sharp at any mesh density
+      vec3 q = vQ/uScale; float k = kick(), v;
+      if(uW == 1){ v = 0.62*noise(q*1.5) + 0.38*noise(q*3.03 + vec3(1.7, 9.2, 3.1)); surf += vAcc*smoothstep(0.58, 0.8, v)*(0.6 + 2.5*k); }
+      else if(uW == 3){ v = 0.62*noise(q*0.8) + 0.38*noise(q*1.62 + vec3(1.7, 9.2, 3.1)); surf += vAcc*smoothstep(0.62, 0.9, v)*(0.5 + 3.0*k); }
+      else { v = 0.8*noise(q*0.45 + vec3(0.0, uTime*0.02, 0.0)) + 0.2*noise(q*0.95 + vec3(1.7, 9.2 + uTime*0.04, 3.1)); surf += vAcc*smoothstep(0.03, 0.0, abs(v - 0.5))*(1.1 + 2.5*k); }   // a few long sweeping veins
+    }
     surf += vAcc*exp(-abs(t - uKickAge*18.0))*exp(-uKickAge*2.2)*uPulse*0.9;              // the beat rolling outward
     if(uWaveAge < 8.0){
       float wr = length(vPos - uWaveOrigin) - uWaveAge*13.0;
@@ -403,7 +418,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   }
   void main(){
     vec2 id = aCell; float h = hash2(id);
-    float y = uY0 + position.y, a = position.x;
+    float y = uY0 + position.y*uYH, a = position.x;   // (one fixed length for the whole world: never grows as you climb)
     float tw = y*0.3*(h - 0.5)*2.0*(1.0 + uDna.y) + uTime*0.2*(h - 0.5);
     float wig = sin(y*0.8 + h*6.0 + uTime*0.5)*0.5;
     float r = 0.45 + 0.25*sin(y*2.0 + h*10.0 + uTime);
@@ -424,7 +439,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   }
   void main(){
     vec2 id = aBulb.xy; float h = hash2(id);
-    float yb = (aBulb.z + uBulbShift)*4.0 + 2.0 - h*4.0 - uTime*0.3;
+    float yb = aBulb.z*4.0 + 2.0 - h*4.0 + 0.35*sin(uTime*0.6 + h*20.0 + aBulb.z*1.7);   // each bulb stays on its stalk, bobbing gently
     float tw = yb*0.3*(h - 0.5)*2.0*(1.0 + uDna.y) + uTime*0.2*(h - 0.5);
     float wig = sin(yb*0.8 + h*6.0 + uTime*0.5)*0.5;
     vec2 q0 = rot(-tw)*vec2(-wig, 0.0);
@@ -515,7 +530,8 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   // ---------------------------------------------------------------- materials
   const GLOW = { value: 0.3 };   // per world, set on entry
   const RANGE = { value: 100 };   // per world: how far its geometry reaches
-  const extra = (o = {}) => Object.assign({}, U, sky, { uCarve: { value: 2 }, uCap: { value: 1 }, uZ0: { value: 0 }, uY0: { value: 0 }, uBulbShift: { value: 0 }, uUpper: { value: 0 }, uGlow: GLOW, uDepthOnly: { value: 0 }, uRange: RANGE, uRound: { value: 0 } }, o);
+  const CULL_IN = { value: 0 };    // per fractal world: corridor depth past which its triangles are dropped (> its longest edge)
+  const extra = (o = {}) => Object.assign({}, U, sky, { uCarve: { value: 2 }, uCap: { value: 1 }, uZ0: { value: 0 }, uY0: { value: 0 }, uYH: { value: 26 }, uUpper: { value: 0 }, uGlow: GLOW, uDepthOnly: { value: 0 }, uRange: RANGE, uRound: { value: 0 }, uCullIn: CULL_IN }, o);
   const allMats = [];
   // the portal's world draws only where the portal is (stencil 1)
   // (and this world's see-through pieces, drawn after everything solid, must not cover the portal)
@@ -595,8 +611,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   const stats = { tris: 0, draws: 0 };
   const count = (mesh, perInstanceTris) => { if (mesh.visible && mesh.geometry.instanceCount > 0) { stats.draws++; stats.tris += mesh.geometry.instanceCount * perInstanceTris; } };
   const triCount = g => (g.index ? g.index.count : g.attributes.position.count) / 3;
-  // geometry reach, 0.5 (headset struggling) .. 1; coarser during a world transition (it's all a blur by then)
-  const det = () => detail() * (U.uCollapse.value > 0.02 ? 0.5 : 1);
+  // (geometry never depends on how the headset is coping: a world looks exactly the same all the way through)
 
   // A generic "cells around you" filler for instanced worlds
   function fillCells(mesh, attr, list, max) {
@@ -636,7 +651,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
       mtnGeo.setIndex(idx); mtnGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e9);
     }
     const mountains = mk(mtnGeo, new THREE.ShaderMaterial({ uniforms: extra(), vertexShader: MTN_V, fragmentShader: MTN_F, side: THREE.DoubleSide }));
-    const pillars = mk(instGeo(capsuleGeo(20, 64, 6), [['aInst', 2, 64]]), new THREE.ShaderMaterial({ uniforms: extra(), vertexShader: PILLAR_V, fragmentShader: PILLAR_F }));
+    const pillars = mk(instGeo(capsuleGeo(18, 46, 5), [['aInst', 2, 64]]), new THREE.ShaderMaterial({ uniforms: extra(), vertexShader: PILLAR_V, fragmentShader: PILLAR_F }));
     const pTris = triCount(pillars.geometry);
     worlds[10] = {
       meshes: [sea, upper, pillars, mountains],
@@ -659,7 +674,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
     worlds[0] = {
       meshes: [...near.meshes, far],
       update() {
-        const c = 4 + U.uDna.value.x, S = U.uScale.value, cw = c * S, R = Math.min(U.uFar.value, 115) * Math.min(1, 0.75 + 0.25 * det()), Rn = 45 * det();
+        const c = 4 + U.uDna.value.x, S = U.uScale.value, cw = c * S, R = Math.min(U.uFar.value, 115), Rn = 45;
         const hi = [Math.round(head.x / cw), Math.round(head.y / cw), Math.round(head.z / cw)], n = Math.ceil(R / cw);
         RANGE.value = R; const L1 = [], LC = [], L2 = [];
         for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) for (let k = -n; k <= n; k++) {
@@ -680,7 +695,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
     worlds[9] = {
       meshes: m.meshes,
       update() {
-        const cw = 8 * U.uScale.value, R = U.uFar.value * Math.min(1, 0.8 + 0.2 * det()), n = Math.ceil(R / cw);
+        const cw = 8 * U.uScale.value, R = U.uFar.value, n = Math.ceil(R / cw);
         RANGE.value = R; const hi = [Math.floor(head.x / cw), Math.floor(head.y / cw), Math.floor(head.z / cw)], L = [], LC = [];
         for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) for (let k = -n; k <= n; k++) {
           const x = hi[0] + i, y = hi[1] + j, z = hi[2] + k;
@@ -695,29 +710,31 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
     };
   }
   // ---- 4: the watchers' forest (stalks and bulbs) ----
+  // Everything here is fixed for the whole world: each stalk is one length, top to bottom of everything you can
+  // see, and its bulbs hang at fixed places along it (bobbing gently), so nothing grows or appears as you swoop.
   {
-    const stalks = pair(gridGeo(14, 44, 0, TAU, -26, 26, true), [['aCell', 2, 400]], V.stalks);
+    const stalks = pair(gridGeo(12, 56, 0, TAU, -1, 1, true), [['aCell', 2, 400]], V.stalks);
     stalks.solid.material.side = THREE.DoubleSide;
     const bulbs = pair(sphere(2), [['aBulb', 3, 4000]], V.bulbs, { uRound: { value: 1 } });
     const mats = [stalks.solid, stalks.cut, bulbs.solid, bulbs.cut].map(m => m.material.uniforms);
     worlds[4] = {
       meshes: [...stalks.meshes, ...bulbs.meshes],
       update() {
-        const S = U.uScale.value, cw = 6 * S, R = U.uFar.value * Math.min(1, 0.7 + 0.3 * det()), n = Math.ceil(R / cw);
-        const y0 = Math.round(head.y / S), shift = Math.floor(U.uTime.value * 0.3 / 4);
-        for (const u of mats) { u.uY0.value = y0; u.uBulbShift.value = shift; }
+        const S = U.uScale.value, cw = 6 * S, R = U.uFar.value, n = Math.ceil(R / cw);
+        // the band of heights the flight path sweeps through in this world
+        const mid = U.uPathOn.value > 0.5 ? 1.6 + U.uPathLift.value + U.uPathOff.value.y : Math.round(head.y / 30) * 30, sweep = U.uPathOn.value > 0.5 ? 3.5 * U.uPathBob.value : 30;
+        const y0 = Math.round(mid / S), yh = Math.ceil((sweep + 36) / S);
+        const k0 = Math.floor(((mid - sweep - 10) / S - 2) / 4), k1 = Math.ceil(((mid + sweep + 10) / S - 2) / 4) + 1;
+        for (const u of mats) { u.uY0.value = y0; u.uYH.value = yh; }
         RANGE.value = R; const hi = [Math.floor(head.x / cw), Math.floor(head.z / cw)], LS = [], LSC = [], LB = [], LBC = [];
         for (let i = -n; i <= n; i++) for (let k = -n; k <= n; k++) {
           const x = hi[0] + i, z = hi[1] + k;
           if (hash2(x * 1.9 + 4.2, z * 1.9 + 4.2) > 0.38) continue;
           const wx = (x + 0.5) * cw, wz = (z + 0.5) * cw, d = Math.hypot(wx - head.x, wz - head.z);
-          if (d > R + cw || !visible(wx, head.y, wz, 26 * S)) continue;
-          // a stalk crosses the corridor if the path passes close to it at any height: check at the path's own height
+          if (d > R + cw || !visible(wx, mid, wz, (yh + 2) * S)) continue;
           if (d < 2.5 * S && U.uPathOn.value < 0.5) continue;   // (pilot: not right on top of you)
           LS.push([x, z]);
-          const kn = 4;   // bulbs up and down the stalk around your height (as many far away as near: nothing appears as you approach)
-          const k0 = Math.round((y0 - 2) / 4) - shift;
-          for (let b = -kn; b <= kn; b++) LB.push([x, z, k0 + b]);
+          for (let b = k0; b <= k1; b++) LB.push([x, z, b]);
         }
         fillPair(stalks, 'aCell', LS, LSC, 400); fillPair(bulbs, 'aBulb', LB, LBC, 4000);
       },
@@ -760,17 +777,21 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   }
 
   // ---- 1, 3, 5, 6: fractal worlds, meshed in a worker and tiled around you ----
+  // Each is meshed once, at a single level of detail, before you get there; the same pieces are drawn at every
+  // distance, so nothing reshapes, sharpens or pops as you fly towards it. (Far pieces fade out of the haze.)
   const FRACTAL = {
     // cell: size xyz + origin xyz in the field's own space; toField maps a world point into it (roughly)
-    // radii: [fine within, medium within] metres of the nearest point; tube: only cells this close to the flight path
-    1: { cell: [TAU, TAU, TAU, 0, 0, 0], blocks: 1, lods: [0.36, 0.5, 0.7], iso: [0.26, 0.26, 0.26], ao: 0.5,
-         scale: () => U.uScale.value / (1.2 * (1 + 0.3 * U.uDna.value.x)), toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [5, 14], tube: 30, far: 62 },
-    3: { cell: [7, 7, 7, -3.5, -3.5, -3.5], blocks: 2, lods: [0.05, 0.1, 0.16], iso: [0.05, 0.05, 0.05], ao: 0.15,
-         scale: () => U.uScale.value / 0.2, toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [12, 40], tube: 60, far: 100 },
-    6: { cell: [2, 2, 2, -1, -1, -1], blocks: 1, lods: [0.04, 0.08, 0.14], iso: [0.05, 0.05, 0.05], ao: 0.08,
-         scale: () => U.uScale.value / 0.28, toField: (p, s) => [p.x / s + 0.3, p.y / s + 0.7, p.z / s + 0.1], radii: [6, 18], tube: 34, far: 80 },
-    5: { cell: [18, 18, 9, -9, -9, -4.5], blocks: 1, lods: [0.6, 0.9, 1.3], iso: [0.35, 0.35, 0.35], ao: 0.5,
-         scale: () => 1, toField: p => { const [px, py] = pathXY(p.z); return [p.x - px, p.y - py, p.z]; }, radii: [5, 14], tube: 26, far: 50, kifs: true },
+    // lod: mesh spacing (field units); far: how far you see it (m); wob: how far the vertex shader moves points (m)
+    // (each cell is split into 2x2x2 blocks, so only what's in view and within reach is drawn; tube: only what's
+    // this close to the flight line, the rest being deep in the haze)
+    1: { cell: [TAU, TAU, TAU, 0, 0, 0], blocks: 2, lods: [0.48], iso: [0.26], ao: 0.5, wob: 0.9,
+         scale: () => U.uScale.value / (1.2 * (1 + 0.3 * U.uDna.value.x)), toField: (p, s) => [p.x / s, p.y / s, p.z / s], far: 42, tube: 26 },
+    3: { cell: [7, 7, 7, -3.5, -3.5, -3.5], blocks: 2, lods: [0.11], iso: [0.05], ao: 0.15, wob: 0,
+         scale: () => U.uScale.value / 0.2, toField: (p, s) => [p.x / s, p.y / s, p.z / s], far: 82, tube: 44 },
+    6: { cell: [2, 2, 2, -1, -1, -1], blocks: 2, lods: [0.07], iso: [0.05], ao: 0.08, wob: 0,
+         scale: () => U.uScale.value / 0.28, toField: (p, s) => [p.x / s + 0.3, p.y / s + 0.7, p.z / s + 0.1], far: 48, tube: 25 },
+    5: { cell: [18, 18, 9, -9, -9, -4.5], blocks: 2, lods: [1.0], iso: [0.35], ao: 0.5, wob: 0,
+         scale: () => 1, toField: p => { const [px, py] = pathXY(p.z); return [p.x - px, p.y - py, p.z]; }, far: 40, tube: 19, kifs: true },
   };
   // New meshes are uploaded to the GPU a couple at a time in the background (drawing a big one for the first time
   // mid-flight would stall a frame): each is drawn once, tiny and off-screen, by warm().
@@ -785,10 +806,11 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   function requestFractal(w, dnaArr) {
     const key = fractalKey(w, dnaArr);
     if (SHR.tileSets[key]) return SHR.tileSets[key];
-    const F = FRACTAL[w], set = { ready: false, warm: false, lods: null, key };
+    const F = FRACTAL[w], set = { ready: false, warm: false, lods: null, key, asked: performance.now(), w, dna: dnaArr };
     SHR.tileSets[key] = set;
     const id = ++SHR.jobId;
     SHR.pending.set(id, data => {
+      if (!data.lods) { set.lods = [[new THREE.BufferGeometry()]]; set.ready = true; set.lastGeo = null; return; }   // (meshing failed: an empty world rather than a stuck journey)
       set.lods = data.lods.map(blocks => blocks.map(m => {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3));
@@ -807,25 +829,25 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   // depth matched, so each pixel is shaded exactly once however many layers of fractal are behind it.
   // (The depth pass is nudged slightly back so the colour pass needn't match it bit-for-bit; the colour pass
   // writes no depth, which lets the GPU reject hidden pixels early even where the corridor cut discards some.)
-  // [solid, cut] x [steady, cross-fading]: colour and depth materials
-  const TM = [false, true].map(fade => [false, true].map(cut => {
+  // [solid, cut]: colour and depth materials (the depth pass computes positions only)
+  const TM = [false, true].map(cut => {
     const o = { uCarve: { value: cut ? 2 : 0 } }, side = cut ? THREE.DoubleSide : THREE.FrontSide;
     const c = surfMat(tileV, o, side), d = surfMat(tileV, { ...o, uDepthOnly: { value: 1 } }, side);
-    if (fade) { c.defines = { TILE_FADE: '' }; d.defines = { TILE_FADE: '' }; }
+    d.defines = { DEPTH_PASS: '' };
     d.colorWrite = false; d.polygonOffset = true; d.polygonOffsetFactor = 0.2; d.polygonOffsetUnits = 1;
     c.depthFunc = THREE.LessEqualDepth; c.depthWrite = false;
     return { c, d };
-  }));
-  const tileMat = TM[0][0].c;
+  });
   const tileMeshes = [];   // pool: { d: depth-pass mesh, c: colour-pass mesh } sharing one geometry
-  const instOf = [0, 1, 2, 3].map(() => new Map());   // per group: one instanced wrapper per block
+  const instOf = [0, 1].map(() => new Map());   // per group (solid, cut): one instanced wrapper per block
   function tileMesh(i) {
     while (tileMeshes.length <= i) {
       const g = new THREE.InstancedBufferGeometry();
-      tileMeshes.push({ d: mk(g, TM[0][0].d, 1), c: mk(g, TM[0][0].c, 2), src: null });
+      tileMeshes.push({ d: mk(g, TM[0].d, 1), c: mk(g, TM[0].c, 2), src: null });
     }
     return tileMeshes[i];
   }
+  tileMesh(1); tileMeshes[1].d.material = TM[1].d; tileMeshes[1].c.material = TM[1].c;   // (every material on a mesh from the start, so it's compiled up front)
   for (const w of [1, 3, 5, 6]) {
     let set = null;
     worlds[w] = {
@@ -836,10 +858,11 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
         for (const m of tileMeshes) m.d.visible = m.c.visible = false;
         if (!set || !set.ready) return;
         const F = FRACTAL[w], s = F.scale(), B = F.blocks, bs = [F.cell[0] / B, F.cell[1] / B, F.cell[2] / B];
-        const hf = F.toField(head, s), R = Math.min(U.uFar.value, F.far) * Math.min(1, 0.7 + 0.3 * det()) / s;
-        const r0 = F.radii[0] * det() / s, r1 = F.radii[1] * det() / s;
+        if (set.lods[0].length < B * B * B) return;   // (its meshing failed: only the sky)
+        const hf = F.toField(head, s), R = Math.min(U.uFar.value, F.far) / s;
         RANGE.value = R * s;
-        const groups = [0, 1, 2, 3].map(() => set.lods.map(blocks => blocks.map(() => [])));   // index: cut + 2*fading
+        CULL_IN.value = 2.6 * F.lods[0] * s + F.wob + 0.4;   // longer than any triangle edge here (and how far its points move)
+        const blocks = set.lods[0], groups = [blocks.map(() => []), blocks.map(() => [])];   // [solid, cut][block]
         const n = [Math.ceil(R / bs[0]), Math.ceil(R / bs[1]), Math.ceil(R / bs[2])];
         const base = [Math.floor((hf[0] - F.cell[3]) / bs[0]), Math.floor((hf[1] - F.cell[4]) / bs[1]), Math.floor((hf[2] - F.cell[5]) / bs[2])];
         const rad = Math.hypot(bs[0], bs[1], bs[2]) * 0.5;
@@ -852,28 +875,20 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
           let wx = cx * s, wy = cy * s, wz = cz * s;
           if (w === 6) { wx = (cx - 0.3) * s; wy = (cy - 0.7) * s; wz = (cz - 0.1) * s; }
           if (F.kifs) { const [px, py] = pathXY(cz); wx = cx + px; wy = cy + py; }
-          if (!visible(wx, wy, wz, rad * s * 1.2)) continue;
-          if (F.tube) { const [px, py] = pathXY(wz); if (Math.hypot(wx - px, wy - py) > F.tube + rad * s) continue; }
-          const near = Math.max(0, d - rad * 0.75);   // roughly the distance to the cell's nearest surface
+          if (!visible(wx, wy, wz, rad * s + (F.wob || 0))) continue;
+          if (F.tube) { const [px, py] = pathXY(wz); if (Math.hypot(wx - px, wy - py) > F.tube + rad * s) continue; }   // (beyond this, deep in the haze)
           const mi = ((bi % B) + B) % B + B * ((((bj % B) + B) % B) + B * (((bk % B) + B) % B));
           // offset that moves block mi (meshed at its home position) onto block (bi,bj,bk)
           const cut = touchesCut(wx, wy, wz, rad * s) ? 1 : 0;
           const ox = (bi - (((bi % B) + B) % B)) * bs[0], oy = (bj - (((bj % B) + B) % B)) * bs[1], oz = (bk - (((bk % B) + B) % B)) * bs[2];
-          const put = (L, f) => groups[cut + (f < 1.5 ? 2 : 0)][L][mi].push([ox, oy, oz, f]);
-          // detail levels cross-fade over a band instead of snapping (f: keep-fraction; negative = the complementary half)
-          const w0 = 0, w1 = 0;   // (no dithered cross-fade: every level has the same shape, so a switch only changes the tessellation)
-          if (near < r0 - w0) put(0, 2);
-          else if (near < r0 + w0) { const x = (near - (r0 - w0)) / (2 * w0); put(0, 1 - x); put(1, -x); }
-          else if (near < r1 - w1) put(1, 2);
-          else if (near < r1 + w1) { const x = (near - (r1 - w1)) / (2 * w1); put(1, 1 - x); put(2, -x); }
-          else put(2, 2);
+          const it = [ox, oy, oz, 2]; it.d = d; groups[cut][mi].push(it);
         }
         let used = 0;
-        for (let gi = 0; gi < 4; gi++) for (let L = 0; L < set.lods.length; L++) for (let b = 0; b < groups[gi][L].length; b++) {
-          const all = groups[gi], cut = gi % 2 === 1, fadeG = gi >= 2;
-          const items = all[L][b]; if (!items.length) continue;
-          const m = tileMesh(used++), src = set.lods[L][b];
-          const mt = TM[fadeG ? 1 : 0][cut ? 1 : 0]; m.d.material = mt.d; m.c.material = mt.c;
+        for (let gi = 0; gi < 2; gi++) for (let b = 0; b < blocks.length; b++) {
+          const items = groups[gi][b]; if (!items.length) continue;
+          items.sort((p, q) => p.d - q.d);   // nearest first: the GPU then skips what's hidden behind them
+          const m = tileMesh(used++), src = blocks[b];
+          m.d.material = TM[gi].d; m.c.material = TM[gi].c;
           if (m.src !== src || m.gi !== gi) {   // point this pooled pair at the block's geometry (one instanced wrapper per block and group, kept)
             let g = instOf[gi].get(src);
             if (!g) {
@@ -892,8 +907,9 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
   }
 
   // ---------------------------------------------------------------- manager
-  let cur = null, curW = -1;
+  let cur = null, curW = -1, curCh = null;
   function setWorld(ch) {
+    curCh = ch;
     if (cur) { cur.meshes.forEach(m => (m.visible = false)); if (cur.leave) cur.leave(); }
     if (!ch) { cur = null; curW = -1; group.visible = false; return; }
     curW = ch.world; cur = worlds[curW] || null;
@@ -921,6 +937,14 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stenci
     cur.update();
   }
   // built, and uploaded to the GPU (nothing left to pop in)
-  const ready = ch => { if (!FRACTAL[ch.world]) return true; const s = SHR.tileSets[fractalKey(ch.world, ch.dna)]; return !!(s && s.ready && !SHR.warmQueue.includes(s.lastGeo)); };
-  return { group, setWorld, update, prepare, stats, ready, warm, materials: allMats, get current() { return curW; } };
+  const ready = ch => {
+    if (!FRACTAL[ch.world]) return true;
+    const s = SHR.tileSets[fractalKey(ch.world, ch.dna)];
+    if (s && !s.ready && performance.now() - s.asked > 30000) { delete SHR.tileSets[s.key]; requestFractal(s.w, s.dna); return false; }   // (a lost job: ask again)
+    return !!(s && s.ready && !SHR.warmQueue.includes(s.lastGeo));
+  };
+  // (test harness: try other settings for a fractal world; its mesh is rebuilt)
+  const retune = (w, cfg) => { Object.assign(FRACTAL[w], cfg); for (const k of Object.keys(SHR.tileSets)) if (k.startsWith(w + ':')) delete SHR.tileSets[k]; if (curW === w && cur.enter) cur.enter(curCh); };
+  return { group, setWorld, update, prepare, stats, ready, warm, retune, FRACTAL, materials: allMats, get current() { return curW; },
+    get debug() { return { sets: Object.keys(SHR.tileSets).map(k => [k, SHR.tileSets[k].ready]), warm: SHR.warmQueue.length, pending: SHR.pending.size }; } };
 }

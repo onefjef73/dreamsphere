@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=34';
-import * as SH from './shaders.js?v=34';
-import { createWorlds } from './worlds.js?v=34';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=35';
+import * as SH from './shaders.js?v=35';
+import { createWorlds } from './worlds.js?v=35';
+import { createCreatures } from './creatures.js?v=35';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -25,21 +26,22 @@ const FAMILIES = [
 // scale: world size, corridor: cleared space, far/fog: how far you see,
 // amp: side-to-side sweep, bob: up-and-down swoops, lift: cruising height
 const SPACE = {
-  0:  { scale: 3.5, corridor: 4,   far: 170, fog: 0.011, amp: 1.6, bob: 3,   lift: 0, chamber: 2 },   // giant orbs drifting in a void
-  1:  { scale: 3,   corridor: 5,   far: 130, fog: 0.021, amp: 1.3, bob: 2.5, lift: 0, chamber: 2.5 },   // vast coral caverns
+  0:  { scale: 3.5, corridor: 4,   far: 170, fog: 0.011, amp: 1.6, bob: 2.5, lift: 0, chamber: 2 },   // giant orbs drifting in a void
+  1:  { scale: 3,   corridor: 5,   far: 42,  fog: 0.03,  amp: 1.3, bob: 2,   lift: 0, chamber: 2.5 },   // vast coral caverns
   2:  { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 1,   lift: 0, chamber: 0 },   // hyperspace tunnel (a tunnel on purpose)
-  3:  { scale: 2.6, corridor: 4.5, far: 140, fog: 0.011, amp: 1.4, bob: 2.5, lift: 0, chamber: 1.2 },   // cathedral-sized mandelbox halls
-  4:  { scale: 2.3, corridor: 3.5, far: 120, fog: 0.015, amp: 1.2, bob: 4,   lift: 0, chamber: 1.5 },   // swooping up and down through giant stalks
-  5:  { scale: 1,   corridor: 4, far: 80,  fog: 0.03, amp: 1,   bob: 1.5, lift: 0, chamber: 2.5 },   // the long nave
-  6:  { scale: 3,   corridor: 5,   far: 150, fog: 0.017, amp: 1.5, bob: 2.5, lift: 0, chamber: 3 },   // giant foam chambers
+  3:  { scale: 2.6, corridor: 4.5, far: 82,  fog: 0.016, amp: 1.4, bob: 2,   lift: 0, chamber: 1.2 },   // cathedral-sized mandelbox halls
+  4:  { scale: 2.3, corridor: 3.5, far: 100, fog: 0.017, amp: 1.2, bob: 2.5, lift: 0, chamber: 1.5 },   // swooping up and down through giant stalks
+  5:  { scale: 1,   corridor: 4,   far: 40,  fog: 0.036, amp: 1,   bob: 1.5, lift: 0, chamber: 2.5 },   // the long nave
+  6:  { scale: 3,   corridor: 5,   far: 48,  fog: 0.027, amp: 1.5, bob: 2,   lift: 0, chamber: 3 },   // giant foam chambers
   7:  { scale: 1,   corridor: 2,   far: 260, fog: 0.005, amp: 2,   bob: 2,   lift: 24, chamber: 1 },  // soaring high over the canyon lands
   8:  { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 1,   lift: 0, chamber: 0 },   // living tunnel (a tunnel on purpose)
-  9:  { scale: 3,   corridor: 6,   far: 180, fog: 0.01,  amp: 1.6, bob: 3,   lift: 0, chamber: 1.5 },   // huge staircases floating in open sky
+  9:  { scale: 3,   corridor: 6,   far: 150, fog: 0.012, amp: 1.6, bob: 2.5, lift: 0, chamber: 1.5 },   // huge staircases floating in open sky
   10: { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 0.4, lift: -2.2, chamber: 0 },   // the ocean
 };
-// The flight path's side-to-side sweep is the same in every world (changing it would slide you sideways);
-// each world has its own up-and-down swoops and height, joined onto the path you're on where you enter it.
-const AMP = 1.3;
+// The flight path runs dead straight ahead (no side-to-side sweep: you always face exactly the way you're going,
+// and every tunnel and portal is centred in front of you); each world has its own gentle up-and-down swoops and
+// height, joined onto the path you're on where you enter it.
+const AMP = 0;
 const PATH = { amp: AMP, bob: 1, lift: 0, ox: 0, oy: 0 }, PPATH = { ...PATH };   // the world you're in, and the next one (through the portal)
 const SKIES = 6;
 const FOLDS = [0, 3, 5, 6, 8];
@@ -56,8 +58,8 @@ function makeChapter(fam, energy) {
     speed: fam.speed * (0.55 + energy * 0.75), dur: Math.round(rand(55, 80)),
     fold: 0, melt: 0,
     // eyes belong to the watchers' forest and the living tunnel; elsewhere only with "Lots"
-    eyes: fam.w === 4 ? 1 : fam.w === 8 ? 0.5 : (Math.random() < 0.25 ? rand(0.4, 0.8) : rand(0, 0.2)),   // "Lots"
-    eyesSome: fam.w === 4 ? 0.45 : fam.w === 8 ? 0.2 : 0,                                                  // "Some" (default)
+    eyes: fam.w === 4 ? 0.7 : fam.w === 8 ? 0.5 : (Math.random() < 0.25 ? rand(0.3, 0.6) : rand(0, 0.15)),   // "Lots"
+    eyesSome: fam.w === 4 ? 0.23 : fam.w === 8 ? 0.2 : 0,                                                  // "Some" (default): a few, in two worlds
     style: styleFor(energy), root: 44 + Math.floor(Math.random() * 12), scale: pick(SCALE_NAMES),
     dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)],
   };
@@ -73,7 +75,7 @@ function makeJourney(withOcean = true, avoid = -1) {
   for (let i = 1; i < chs.length; i++) while (chs[i].sky === chs[i - 1].sky) chs[i].sky = Math.floor(Math.random() * SKIES);   // every world its own sky
   chs[chs.length - 1].loopEnd = true;
   if (!withOcean) return chs;
-  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 5, dur: 75, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian', dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)] };
+  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 5, dur: 66, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian', dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)] };
   if (chs[0].sky === 0) chs[0].sky = 1 + Math.floor(Math.random() * (SKIES - 1));
   return [reality, ...chs];
 }
@@ -171,8 +173,8 @@ scene.add(portal);
 // =====================================================================
 const EYES = 36;
 const eyeMat = new THREE.ShaderMaterial({ vertexShader: SH.eyeVert, fragmentShader: SH.eyeFrag,
-  uniforms: { uTime: { value: 0 }, uHue: { value: 0 }, uKick: { value: 0 }, uIntensity: { value: 1 } } });
-const eyes = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 72, 48), eyeMat, EYES);
+  uniforms: { uTime: { value: 0 }, uHue: { value: 0 }, uKick: { value: 0 }, uIntensity: { value: 1 }, uFog: { value: 0.02 }, tSkyA: { value: null }, tSkyB: { value: null }, uSkyF: { value: 0 } } });
+const eyes = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 56, 36), eyeMat, EYES);   // (only the eyes that are out get drawn: see updateEyes)
 eyes.frustumCulled = false;
 const eyeData = Array.from({ length: EYES }, (_, i) => {
   const seed = Math.random();
@@ -186,7 +188,7 @@ scene.add(eyes);
 // The eye dive: a giant eye rises on the path, you fly into its pupil, and come out of another one.
 const diveEye = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 96, 64), eyeMat, 1);
 diveEye.frustumCulled = false; diveEye.visible = false;
-diveEye.setColorAt(0, new THREE.Color(0.37, 0, 0));
+diveEye.setColorAt(0, new THREE.Color(10.37, 0, 1));
 scene.add(diveEye);
 const pupilMat = new THREE.ShaderMaterial({
   transparent: true, depthTest: false, depthWrite: false,
@@ -307,31 +309,43 @@ function placePlanets(ch) {   // directions for this world's sky: up from the ho
   });
 }
 
-// The shockwave you send from your left hand: two rings of light that fly away ahead of you, widening, and a
-// third that spreads out level all around you, a little below
-const waveRings = [0, 1, 2].map(() => {
-  const m = new THREE.Mesh(new THREE.TorusGeometry(1, 0.014, 6, 192), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uHue: U.uHue, uFade: { value: 0 }, uAge: { value: 0 } }, vertexShader: SH.ringVert, fragmentShader: SH.ringFrag }));
-  m.visible = false; m.frustumCulled = false; m.renderOrder = 20; scene.add(m); return m;
-});
-const wave = { t: 99, at: new THREE.Vector3(), fwd: new THREE.Vector3() };
-function burstRings(at, fwd) {
-  wave.t = 0; wave.at.copy(at); wave.fwd.copy(fwd).normalize();
-  waveRings[0].quaternion.setFromUnitVectors(tmp2.set(0, 0, 1), wave.fwd); waveRings[1].quaternion.copy(waveRings[0].quaternion);
-  waveRings[2].rotation.set(Math.PI / 2, 0, 0);
+// The burst you send from your left hand: a bloom of sparks flies out all around you (it travels with you, so
+// you see it whichever way you look), drifting and twinkling as it fades; the world ripples and every eye blinks.
+const SPARKS = 900, SPARK_LIFE = 3.4;
+const sparkGeo = new THREE.BufferGeometry(); {
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARKS * 3), 3));   // where it started (rig space)
+  sparkGeo.setAttribute('aVel', new THREE.BufferAttribute(new Float32Array(SPARKS * 3), 3));
+  sparkGeo.setAttribute('aBorn', new THREE.BufferAttribute(new Float32Array(SPARKS).fill(-99), 1));
+  sparkGeo.setAttribute('aSeed', new THREE.BufferAttribute(Float32Array.from({ length: SPARKS }, () => Math.random()), 1));
 }
-function updateRings(dt) {
-  wave.t += dt;
-  waveRings.forEach((m, i) => {
-    const t = wave.t - (i === 1 ? 0.18 : 0), on = t > 0 && t < 3.5;
-    m.visible = on; if (!on) return;
-    if (i < 2) {   // flying ahead, widening as it goes
-      const go = 14 * t;
-      m.position.copy(wave.at).addScaledVector(wave.fwd, go); m.scale.setScalar(0.4 + go * 0.45);
-    } else { m.position.copy(wave.at); m.position.y -= 1.1; m.scale.setScalar(0.3 + 13 * t); }   // level, all around you
-    m.material.uniforms.uFade.value = Math.min(1, t * 8) * Math.exp(-t * 0.8) * (1 - THREE.MathUtils.smoothstep(t, 2.6, 3.5)) * (i === 1 ? 0.7 : 1);
-    m.material.uniforms.uAge.value = t;
-  });
+const sparkMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uNow: { value: 0 }, uHue: U.uHue, uPx: { value: 1 } },
+  vertexShader: `attribute vec3 aVel; attribute float aBorn, aSeed; uniform float uNow, uPx; varying float vA, vS;
+    void main(){
+      float t = uNow - aBorn; vS = aSeed;
+      vA = t < 0.0 || t > ${SPARK_LIFE.toFixed(1)} ? 0.0 : smoothstep(0.0, 0.06, t)*(1.0 - smoothstep(0.45, 1.0, t/${SPARK_LIFE.toFixed(1)}))*(0.7 + 0.3*sin(t*18.0 + aSeed*40.0));
+      vec3 p = position + aVel*(1.0 - exp(-1.1*t))/1.1 + vec3(0.0, 0.12*t*t, 0.0);   // flung out, slowed by the air, drifting up
+      vec4 mv = modelViewMatrix*vec4(p, 1.0);
+      gl_PointSize = vA > 0.0 ? clamp((0.07 + 0.07*aSeed)*uPx/max(-mv.z, 0.2), 2.0, 48.0) : 0.0;
+      gl_Position = projectionMatrix*mv;
+    }`,
+  fragmentShader: `uniform float uHue; varying float vA, vS;
+    void main(){
+      float r = length(gl_PointCoord - 0.5)*2.0; if(vA <= 0.0 || r > 1.0) discard;
+      vec3 c = 0.55 + 0.45*cos(6.2831853*(uHue + vS*0.35 + vec3(0.0, 0.33, 0.67)));
+      gl_FragColor = vec4((c*1.4 + vec3(0.6))*vA*(exp(-r*r*5.0) + 0.8*exp(-r*r*40.0)), 1.0);   // (bright enough to sparkle over the brightest world)
+    }` });
+const sparks = new THREE.Points(sparkGeo, sparkMat); sparks.frustumCulled = false; sparks.renderOrder = 22; rig.add(sparks);
+let sparkHead = 0;
+function burstSparks(local, fwd) {   // local: the hand, in rig space; fwd: where it points (rig space)
+  const P = sparkGeo.attributes.position, Vl = sparkGeo.attributes.aVel, B = sparkGeo.attributes.aBorn;
+  for (let k = 0; k < 340; k++) {
+    const i = sparkHead; sparkHead = (sparkHead + 1) % SPARKS;
+    tmp.randomDirection(); if (k % 3 === 0) tmp.lerp(fwd, 0.6).normalize();   // all round you, a little more where you point
+    const sp = 1.5 + Math.pow(Math.random(), 0.8) * 5.5;   // they settle 1.5 to 6 m out, all round you
+    P.setXYZ(i, local.x, local.y, local.z); Vl.setXYZ(i, tmp.x * sp, tmp.y * sp, tmp.z * sp); B.setX(i, state.clockNow + Math.random() * 0.05);
+  }
+  P.needsUpdate = Vl.needsUpdate = B.needsUpdate = true;
 }
 
 // =====================================================================
@@ -443,7 +457,7 @@ function openPortalAhead(big = false) {
   let zJoin;
   if (state.mode === 'journey') {
     // on the path, close enough that you reach it in a few seconds at any speed
-    const zp = head.z - THREE.MathUtils.clamp(state.curSpeed * 6, 30, 80);
+    const zp = head.z - THREE.MathUtils.clamp(state.curSpeed * (big ? 8 : 6), 30, 90);   // (the ocean's great portal rises further off)
     const [x, y] = pathXY(zp);
     portal.position.set(x, y + (big ? 1.2 : 0), zp);
     portal.userData.normal.set(-pathDX(zp), 0, -1).normalize();
@@ -464,7 +478,7 @@ function openPortalAhead(big = false) {
   PU.uPathAmp.value = PPATH.amp; PU.uPathBob.value = PPATH.bob; PU.uPathLift.value = PPATH.lift; PU.uPathOff.value.set(PPATH.ox, PPATH.oy);
   worldsB.setWorld(ch);
   cubeRestart(portalCube, false);
-  portal.userData.next = next; portal.userData.active = true; portal.userData.born = state.clockNow; portal.userData.big = big ? 1.9 : 1;
+  portal.userData.next = next; portal.userData.active = true; portal.userData.born = state.clockNow; portal.userData.big = big ? 1.9 : 1; portal.userData.whoosh = false;
   portal.scale.setScalar(0.01); portal.visible = true;
   return true;
 }
@@ -486,12 +500,13 @@ function enterWorld(next, P, viaPortal) {
     state.yc += pathXY(z)[1] - pathFor(P)(z)[1];
   }
   Object.assign(PATH, P);
+  clearEyesAhead(!viaPortal); creatures.clear(head, !viaPortal);   // (through a portal: only what lay hidden behind it; out of the eye's darkness: all)
   applyChapter(next);
   if (viaPortal) cubeAdopt(mainCube, portalCube); else cubeRestart(mainCube, true);
   U.uAppear.value = 1;
   state.melt = state.meltTarget = state.meltBase = 0; state.invert = state.invertTarget = 0; state.fold = 0;
   if (state.mode === 'pilot') state.pilotNext = null;
-  music.collapseSound(0.6);
+  if (viaPortal) music.portalCross(); else music.collapseSound(0.6);
 }
 // The world caves in on itself (1.6 s), the new one is born out of the wreckage (2.2 s)
 const COLLAPSE_IN = 2.0, COLLAPSE_OUT = 2.6;
@@ -540,6 +555,7 @@ function updatePortal(dt) {
   rimMat.color.setHSL((state.hue + age * 0.2) % 1, 1, 0.6); rimMat.opacity = 1 - engulf;
   // go through while it still covers everything ahead (right at the ring the camera's near plane would clip it)
   const reach = 0.6 + Math.max(0, state.curSpeed) * dt * 1.5;
+  if (!ud.whoosh && dist > 0 && dist / Math.max(0.5, state.curSpeed) < 1.6) { ud.whoosh = true; music.portalApproach(Math.max(0.4, dist / Math.max(0.5, state.curSpeed))); }
   const inside = state.mode === 'journey' || lateral < PORTAL_R * s * 1.05;
   if (dist < reach && dist > -0.3 && inside) { enterPortal(); return; }
   if (state.mode === 'pilot' && portal.position.distanceTo(head) > 120) closePortal();
@@ -572,11 +588,13 @@ function updatePortalWorld() {
 // =====================================================================
 // Powers (yours) and happenings (the world's)
 // =====================================================================
-function shockwave(originWorld) {
+function shockwave(originWorld, dirWorld) {
   state.waveAge = 0; U.uWaveOrigin.value.copy(originWorld);
-  burstRings(originWorld, headForward(tmp3));
+  rig.updateMatrixWorld();
+  const local = rig.worldToLocal(tmp3.copy(originWorld)).clone();
+  const fwd = (dirWorld ? dirWorld.clone() : headForward(new THREE.Vector3())).applyQuaternion(rig.quaternion.clone().invert()).normalize();
+  burstSparks(local, fwd);
   music.shockSound();
-  const local = rig.worldToLocal(tmp.copy(originWorld));
   for (const b of birds) b.v.add(tmp2.copy(b.p).sub(local).normalize().multiplyScalar(9));
   for (const e of eyeData) e.blink = 1;
 }
@@ -593,6 +611,14 @@ function cycleFold() {
 function toggleMelt() {
   state.meltTarget = state.meltTarget > 0.5 ? 0 : 1; state.meltBase = state.meltTarget;
   music.meltSound(state.meltTarget > 0.5); state.flash = Math.max(state.flash, 0.3);
+}
+// Y: slow time right down (the world, the music, everything), and back again (on its own after a while)
+let slowTimer = null;
+function toggleSlow() {
+  const on = state.timeTarget > 0.5;
+  state.timeTarget = on ? 0.22 : 1; music.slow(on); music.slowSound(on); state.flash = Math.max(state.flash, 0.2);
+  if (slowTimer) slowTimer.at = -1;
+  if (on) { const t = { at: state.clockNow + 20, fn: () => { if (state.timeTarget < 0.5) { state.timeTarget = 1; music.slow(false); music.slowSound(false); } } }; state.timers.push(t); slowTimer = t; }
 }
 function changeSky() {
   if (state.skyFading) return;
@@ -621,7 +647,7 @@ function eyeLevel(ch) { return state.eyeMode === 'off' ? 0 : state.eyeMode === '
 function toggleEyes() { state.eyesHidden = !state.eyesHidden; state.flash = Math.max(state.flash, 0.15); }
 function happen() {
   // only events that change light and colour happen by themselves; shape changes are yours (A, B, Y)
-  const name = pick(HAPPENING_NAMES.filter(n => n !== lastHappening && !['swarm', 'fold', 'mutate', 'melt'].includes(n)));
+  const name = pick(HAPPENING_NAMES.filter(n => n !== lastHappening && !['swarm', 'fold', 'mutate', 'melt', 'invert', 'slowmo'].includes(n)));
   lastHappening = name; HAPPENINGS[name]();
 }
 
@@ -640,7 +666,7 @@ for (let i = 0; i < 2; i++) {
     c.userData.lastSelect = now;
     if (c.userData.hand === 'left') {
       if (c.userData.isHand && dbl) openPortal();
-      else shockwave(c.getWorldPosition(new THREE.Vector3()));
+      else { c.updateMatrixWorld(); shockwave(c.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(0, 0, -1).applyQuaternion(c.getWorldQuaternion(new THREE.Quaternion()))); }
     } else {
       c.userData.trigger = true; music.summonSound();
       if (c.userData.isHand && dbl) mutate();
@@ -673,7 +699,7 @@ function processInputSources(sources) {
     if (!state.started) { prevButtons.set(key, Array.from(gp.buttons, b => b.pressed)); continue; }
     if ([4, 5].some(pressed) || (src.handedness === 'right' && !src.hand && pressed(3))) buzz();
     if (src.handedness === 'right') { if (pressed(4)) mutate(); if (pressed(5)) cycleFold(); if (!src.hand && pressed(3)) toggleEyes(); }
-    if (src.handedness === 'left') { if (pressed(4)) openPortal(); if (pressed(5)) toggleMelt(); }
+    if (src.handedness === 'left') { if (pressed(4)) openPortal(); if (pressed(5)) toggleSlow(); }
     prevButtons.set(key, Array.from(gp.buttons, b => b.pressed));
   }
   state.boostHeld = boost;
@@ -700,12 +726,12 @@ addEventListener('keydown', e => {
   if (e.code === 'Digit1') shockwave(mouseWorld(3));
   if (e.code === 'Digit2') mutate();
   if (e.code === 'Digit3') cycleFold();
-  if (e.code === 'Digit4') toggleMelt();
+  if (e.code === 'Digit4') toggleSlow();
   if (e.code === 'Digit5') happen();
   if (e.code === 'KeyN' || e.code === 'Space' || e.code === 'KeyX') { e.preventDefault(); openPortal(); }
   // same letters as the Quest buttons (A strafes in Pilot, so it mutates only in Journey)
   if (e.code === 'KeyB') cycleFold();
-  if (e.code === 'KeyY') toggleMelt();
+  if (e.code === 'KeyY') toggleSlow();
   if (e.code === 'KeyA' && state.mode === 'journey') mutate();
   if (e.code === 'KeyF') music.summonSound();
   if (e.code === 'KeyM') music.toggle();
@@ -740,14 +766,14 @@ function readOptions() {
 // one and a half refreshes), not by the average frame time, which jitters around the budget even when nothing is
 // being drawn. More than about one frame in eight missed over a second and a half: a step down. Almost none for a
 // few seconds: a small step back up (never above a level that failed in this world).
-// From the top of the dial down: how far the fine geometry reaches, then a little of the Quest's own edge blur,
-// then simpler surface patterns as the very last step. The sky (cube maps) and the landscape stay sharp throughout.
-const perf = { res: 0.8, ceil: 1, t: 0, win: 0, drops: 0, frames: 0, good: 0, grace: 0, rate: 72, failAt: -99, level: 0 };
+// The dial never touches the worlds themselves (their shapes, how far you see, their detail): only the Quest's own
+// softening of the outer edges of your view, and, at the very bottom, how often the sky's snapshots are refreshed.
+const perf = { res: 1, ceil: 1, t: 0, win: 0, drops: 0, frames: 0, good: 0, grace: 0, rate: 72, failAt: -99, level: 0 };
 const clamp01 = x => Math.min(1, Math.max(0, x));
-perf.detail = () => 0.7 + 0.3 * clamp01(perf.res / 0.6);
-perf.fov = () => clamp01(1 - perf.res / 0.3) * 0.3;
-perf.lite = () => (perf.res < 0.08 ? 1 : 0);
-perf.faces = () => 1;   // sky cube faces per frame
+perf.detail = () => 1;
+perf.fov = () => clamp01((0.85 - perf.res) / 0.85) * 0.5;
+perf.lite = () => 0;
+perf.skyEvery = () => (perf.res < 0.25 ? 2 : 1);   // sky cube: a face every frame, or every other frame
 function applyPerf() {
   U.uSteps.value = 64; U.uShadows.value = 0;
   U.uLite.value = perf.lite();
@@ -785,6 +811,7 @@ function begin() {
   closePortal(); state.tr = { phase: 'none', c: 0, kind: 0, next: 0 }; U.uCollapse.value = 0;
   worlds.prepare(CHAPTERS);   // start building the fractal worlds' geometry now
   for (const e of eyeData) { e.alive = false; e.vis = 0; }
+  headWorld(head); creatures.clear(head, true);
   applyChapter(0); cubeRestart(mainCube, true); music.start();
 }
 // =====================================================================
@@ -806,6 +833,10 @@ function makeSkyCube(size, src) {
   return { rts, uni, src, sc, disp: { tSkyA: { value: null }, tSkyB: { value: null }, uSkyF: { value: 0 } }, A: null, B: null, build: null, face: 0 };
 }
 const mainCube = makeSkyCube(SKY_FACE, U), portalCube = makeSkyCube(PORTAL_FACE, PU);
+Object.assign(eyeMat.uniforms, { tSkyA: mainCube.disp.tSkyA, tSkyB: mainCube.disp.tSkyB, uSkyF: mainCube.disp.uSkyF, uFog: U.uFog });   // eyes sit in this world's haze
+// the open space round the flight line at z (where the worlds are cut away): creatures keep inside it
+const corridorAt = z => U.uCorridor.value * (1 + U.uChamber.value * (0.5 + 0.5 * Math.sin(z * 0.021 + 1.3 * Math.sin(z * 0.007))));
+const creatures = createCreatures({ scene, U, sky: mainCube.disp, pathXY, corridorAt });
 // one or more faces of the snapshot being built; shows A -> B cross-faded by how far the next one has got
 function cubeStep(C, faces) {
   if (!C.build) {   // a new snapshot: every face of it sees the sky at the same moment
@@ -857,6 +888,7 @@ const foldBg = new THREE.Mesh(skyGeo, skyDisp(mainCube.disp)); foldBg.frustumCul
 const WIDEN = new THREE.Matrix4().makeScale(0.78, 0.78, 1);   // ~28% wider view for the folded pass
 const folding = () => U.uFold.value > 0 && sky.visible && !state.passthrough;
 let meshWorlds = true;   // (kept for the test harness)
+let skyTick = 0;
 // Before the main pass: the sky's next cube faces, and (kaleidoscope) the folded view per eye.
 function renderBackground() {
   const xr = renderer.xr, inXR = xr.isPresenting;
@@ -870,8 +902,8 @@ function renderBackground() {
   comps.forEach((o, i) => { o.visible = fold && !!cams[i]; o.position.copy(head); o.layers.set(inXR ? i + 1 : (i === 0 ? 0 : 7)); });
   const prevRT = renderer.getRenderTarget();
   xr.enabled = false;
-  if (want) cubeStep(mainCube, perf.faces());
-  if (portal.visible) cubeStep(portalCube, portalCube.B ? 1 : 2);
+  if (want && (++skyTick % perf.skyEvery() === 0 || !mainCube.B)) cubeStep(mainCube, 1);
+  if (portal.visible) cubeStep(portalCube, 1);   // (a face a frame: the ring is still tiny while its first snapshot is built)
   skyNext.visible = portal.visible && !!portalCube.B;
   if (fold) {
     foldScene.add(worlds.group);   // (taken back below)
@@ -895,20 +927,20 @@ function renderBackground() {
 
 // ---- Temporary headset diagnostics (installed store app only): performance numbers, sent to the developer's Mac ----
 const DIAG_URL = 'https://amp-markers-mix-wake.trycloudflare.com/log';
-const diag = { frames: 0, slow: 0, dtSum: 0, gpuWorld: [], gpuMain: [], pending: [], last: 0, ext: undefined, gpu: '' };
+const diag = { frames: 0, slow: 0, dtSum: 0, cpuSum: 0, cpuMax: 0, stalls: 0, gpuWorld: [], gpuMain: [], pending: [], last: 0, ext: undefined, gpu: '' };
 const diagOn = () => window.getDigitalGoodsService !== undefined || /[?&]diag\b/.test(location.search);
 function diagSend(kind) {
   if (!diagOn()) return;
   const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
   const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
-  const body = { kind, v: 34, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+  const body = { kind, v: 35, t: +perf.t.toFixed(1), cpuMs: diag.frames ? +(diag.cpuSum / diag.frames).toFixed(2) : null, cpuMax: +diag.cpuMax.toFixed(1), stalls: diag.stalls, eyesOut: eyes.count, ua: navigator.userAgent, gpu: diag.gpu,
     fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
     rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
     q: +perf.res.toFixed(3), detail: +perf.detail().toFixed(2), fov: +perf.fov().toFixed(2), lite: perf.lite(), ceil: +perf.ceil.toFixed(3),
     sky: SKY_FACE, tris: worlds.stats.tris, draws: worlds.stats.draws, trisB: portal.visible ? worldsB.stats.tris : 0, portal: portal.visible,
     frames: diag.frames, avgMs: diag.frames ? +(diag.dtSum / diag.frames * 1000).toFixed(2) : null, slowPct: diag.frames ? +(100 * diag.slow / diag.frames).toFixed(1) : null,
     gpuWorldMs: med(diag.gpuWorld), gpuMainMs: med(diag.gpuMain), world: CHAPTERS[state.chapter] && CHAPTERS[state.chapter].world, started: state.started, menu: menuMesh.visible };
-  diag.frames = diag.slow = diag.dtSum = 0; diag.gpuWorld = []; diag.gpuMain = [];
+  diag.frames = diag.slow = diag.dtSum = diag.cpuSum = diag.cpuMax = diag.stalls = 0; diag.gpuWorld = []; diag.gpuMain = [];
   fetch(DIAG_URL, { method: 'POST', mode: 'no-cors', keepalive: true, body: JSON.stringify(body) }).catch(() => {});
 }
 function diagBegin(kind) {   // GPU timer around a pass, every 15th frame
@@ -922,9 +954,10 @@ function diagBegin(kind) {   // GPU timer around a pass, every 15th frame
   const q = gl.createQuery(); gl.beginQuery(diag.ext.TIME_ELAPSED_EXT, q); return { q, kind };
 }
 function diagEnd(h) { if (!h) return; const gl = renderer.getContext(); gl.endQuery(diag.ext.TIME_ELAPSED_EXT); diag.pending.push(h); }
-function diagFrame(rawDt) {
+function diagFrame(rawDt, cpuMs) {
   if (!diagOn() || !renderer.xr.isPresenting) return;
   diag.frames++; diag.dtSum += rawDt; if (rawDt > 1.5 / (perf.rate || 72)) diag.slow++;
+  diag.cpuSum += cpuMs; diag.cpuMax = Math.max(diag.cpuMax, cpuMs); if (rawDt >= 0.1) diag.stalls++;
   if (diag.ext) {
     const gl = renderer.getContext(), disjoint = gl.getParameter(diag.ext.GPU_DISJOINT_EXT);
     diag.pending = diag.pending.filter(h => {
@@ -1120,7 +1153,7 @@ async function startXR(mode, withMenu = false) {
   moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = 1400;
   await renderer.xr.setSession(session);
   renderer.xr.setFoveation(0);   // no blocky edges
-  perf.rate = 72; perf.res = 0.8; perf.ceil = 1; perf.grace = 1.5; perf.win = perf.frames = perf.drops = perf.good = 0; applyPerf();
+  perf.rate = 72; perf.res = 1; perf.ceil = 1; perf.grace = 1.5; perf.win = perf.frames = perf.drops = perf.good = 0; applyPerf();
   if (session.updateTargetFrameRate && session.supportedFrameRates && [...session.supportedFrameRates].includes(72)) session.updateTargetFrameRate(72).catch(() => {});
   session.addEventListener('visibilitychange', () => setPaused(session.visibilityState !== 'visible'));
   setTimeout(() => diagSend('start'), 1500);
@@ -1159,7 +1192,7 @@ function swellAt(b) {   // crest position relative to you and its height (must m
   return [-220 + 330 * k, H];
 }
 const BEATS = [[0.04, 'swell'], [0.2, 'lift'], [0.27, 'columns'], [0.4, 'cracks']];
-const OCEAN_CALM = 22;   // seconds of plain sea and sky before anything starts to change
+const OCEAN_CALM = 18;   // seconds of plain sea and sky before anything starts to change
 function realityTick(dt) {
   const ch = CHAPTERS[state.chapter];
   state.boostSmooth += (state.bendBoost - state.boostSmooth) * Math.min(1, dt * 2);   // A skips ahead smoothly, never in a jump
@@ -1203,7 +1236,7 @@ function moveJourney(dt) {
   state.hue = (state.hue + input.ry * dt * 0.1 + 1) % 1;
   state.chTime += dt;
   if (ch.reality) { realityTick(dt); rig.position.y += state.swellRide; return; }
-  // the end of a world: the eye dive (the watchers' forest, and the last world of each journey), otherwise a portal
+  // the end of a world: a portal (and the eye dive at the end of each whole journey)
   // (which waits, if need be, until the next world is completely built)
   if (state.chTime > ch.dur - 10 && !portal.userData.active && !state.dive && diveEligible(ch)) startDive(state.chapter + 1);
   if (state.chTime > ch.dur - 8 && !portal.userData.active && !state.dive) openPortalAhead();
@@ -1227,7 +1260,7 @@ function movePilot(dt) {
   if (state.sinceAutoPortal > 75 && !portal.userData.active) { openPortalAhead(); state.sinceAutoPortal = 0; }
 }
 function snapTurn() {
-  if (!renderer.xr.isPresenting) return;
+  if (!renderer.xr.isPresenting || state.mode !== 'pilot') return;   // (Journey: you always face the way you fly)
   if (Math.abs(input.rx) > 0.7 && input.snapReady) { state.yawOffset -= Math.sign(input.rx) * Math.PI / 6; input.snapReady = false; }
   if (Math.abs(input.rx) < 0.3) input.snapReady = true;
 }
@@ -1236,30 +1269,38 @@ function snapTurn() {
 // Creatures
 // =====================================================================
 const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), s3 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), FWD = new THREE.Vector3(0, 0, 1);
-// eyes appear far ahead (they open up out of nothing, slowly), stay where they are as you pass, and are only
-// moved on once they're well behind you
+// Eyes open up far ahead, out of the haze, hang in the open space round the flight line (nothing passes in front
+// of them), stay exactly where they are as you go by, and are only taken away once they're behind you and out of
+// sight. Nothing ever blinks out in front of you.
 function spawnEye(e) {
   const tube = [2, 8].includes(CHAPTERS[state.chapter].world);   // in a tunnel they hang inside it, near the walls
   if (state.mode === 'journey') {
-    const z = head.z - (35 + Math.random() * 95);
-    const [x, y] = pathXY(z), a = Math.random() * TAU, r = tube ? 2.1 + Math.random() * 0.7 : 7 + Math.random() * 10;
-    e.pos.set(x + Math.cos(a) * r, y + Math.sin(a) * r * (tube ? 1 : 0.7), z);
+    const z = head.z - (55 + Math.random() * 75);
+    const [x, y] = pathXY(z), a = Math.random() * TAU, r = tube ? 2.1 + Math.random() * 0.7 : 4 + Math.random() * 3;
+    e.pos.set(x + Math.cos(a) * r, y + Math.sin(a) * r * (tube ? 1 : 0.75), z);
   } else {
     tmp2.randomDirection().multiplyScalar(14 + Math.random() * 20);
     e.pos.copy(head).add(tmp2);
   }
-  e.size = tube ? 0.3 + Math.random() * 0.45 : 0.6 + Math.pow(Math.random(), 2) * 3.0; e.alive = true; e.blink = 0; e.vis = 0;
+  e.size = tube ? 0.3 + Math.random() * 0.45 : 0.6 + Math.pow(Math.random(), 2) * 1.4; e.alive = true; e.blink = 0; e.vis = 0;
   e.q.random(); e.look.randomDirection().multiplyScalar(6); e.nextGlance = state.clockNow + rand(0.5, 2);
 }
+const eyeFwd = new THREE.Vector3(), eyeTo = new THREE.Vector3();
+function eyeInView(e) {   // roughly inside the headset's view (with a wide margin)
+  eyeTo.copy(e.pos).sub(head); const d = eyeTo.length();
+  return d < e.size * 1.5 || eyeTo.dot(eyeFwd) > d * 0.3 - e.size;
+}
+// a new world: the old world's eyes that lay beyond the portal (hidden behind it until now) go with it
+function clearEyesAhead(all) { for (const e of eyeData) if (e.alive && (all || e.pos.z < head.z - 0.5)) { e.alive = false; e.vis = 0; } }
 const eyeCol = new THREE.Color(), lookAtM = new THREE.Matrix4(), qT = new THREE.Quaternion(), gaze = new THREE.Vector3();
 function diveEligible(ch) {
-  return state.mode === 'journey' && (ch.world === 4 || ch.loopEnd) && state.eyeMode !== 'off' && !state.eyesHidden && state.chapter < CHAPTERS.length - 1;
+  return state.mode === 'journey' && ch.loopEnd && state.eyeMode !== 'off' && !state.eyesHidden && state.chapter < CHAPTERS.length - 1;
 }
 function startDive(next) {
   if (state.dive || state.tr.phase !== 'none') return;
   state.dive = { phase: 'approach', t: 0, next, size: 0, ahead: THREE.MathUtils.clamp(state.curSpeed * 6, 28, 60) };   // ~6 s away
   const seed = Math.random();
-  diveEye.setColorAt(0, eyeCol.setRGB(seed, 0, 1)); diveEye.instanceColor.needsUpdate = true;   // blue = steady pupil
+  diveEye.setColorAt(0, eyeCol.setRGB(10 + seed, 0, 1)); diveEye.instanceColor.needsUpdate = true;   // (+10: a steady pupil)
   pupilMat.uniforms.uSeed.value = seed;
   diveEye.visible = true; music.realityBeat('swell');
 }
@@ -1315,15 +1356,20 @@ function updateDive(dt) {
 }
 function updateEyes(dt, kick) {
   const ch = CHAPTERS[state.chapter];
-  const level = state.eyesHidden || state.eyeMode === 'off' ? 0 : ch.reality ? (state.eyeMode === 'lots' ? THREE.MathUtils.smoothstep(state.bend, 0.6, 0.95) * 0.6 : 0) : state.eyes;
-  const count = Math.round(level * EYES);
+  const level = state.eyesHidden || state.eyeMode === 'off' ? 0 : ch.reality ? 0 : state.eyes;
+  const want = Math.round(level * EYES);
+  headForward(eyeFwd);
+  let n = 0;
   eyeData.forEach((e, i) => {
-    const want = i < count;
-    if (!want && (!e.alive || e.vis <= 0)) { e.alive = false; e.vis = 0; m4.makeScale(0.0001, 0.0001, 0.0001); eyes.setMatrixAt(i, m4); return; }
-    const gone = state.mode === 'journey' ? e.pos.z > head.z + 25 : e.pos.distanceTo(head) > 45;
-    if (want && (!e.alive || gone)) spawnEye(e);
-    e.vis = THREE.MathUtils.clamp(e.vis + (want ? dt / 1.6 : -dt / 0.8), 0, 1);   // eyes open up out of nothing, and close away
-    // blink: a third eyelid sweeps across
+    if (e.alive) {
+      const behind = state.mode === 'journey' ? e.pos.z > head.z + 12 : e.pos.distanceTo(head) > 45;
+      if ((behind && !eyeInView(e)) || e.pos.z > head.z + 90 || e.pos.distanceTo(head) > 200) e.alive = false;   // gone, unseen
+    }
+    if (!e.alive && i < want && !state.dive) spawnEye(e);
+    if (!e.alive) return;
+    // opening slowly out of the haze; closing away only if you switch the eyes off
+    e.vis = THREE.MathUtils.clamp(e.vis + (level > 0 ? dt / 3 : -dt / 0.8), 0, 1);
+    if (e.vis <= 0 && level <= 0) { e.alive = false; return; }
     e.blink = Math.max(0, e.blink - dt * 2.2);
     if (Math.random() < dt * 0.08) e.blink = 1;
     // glances: dart somewhere, then snap back to staring at you
@@ -1335,12 +1381,13 @@ function updateEyes(dt, kick) {
     lookAtM.lookAt(gaze.copy(head).add(e.look), e.pos, UP);
     qT.setFromRotationMatrix(lookAtM);
     e.q.slerp(qT, Math.min(1, dt * 16));
-    const melt = 1 - THREE.MathUtils.smoothstep(U.uCollapse.value, 0.6, 0.93);   // eyes dissolve into the light at the swap, so they never pop
     const vis = e.vis * e.vis * (3 - 2 * e.vis);
-    const sz = e.size * vis * (1 + 0.04 * kick) * (1 + 0.5 * U.uCollapse.value) * melt + 0.0001;
-    eyes.setMatrixAt(i, m4.compose(e.pos, e.q, s3.set(sz, sz, sz)));
-    eyes.setColorAt(i, eyeCol.setRGB(e.seed, Math.sin(Math.min(1, e.blink) * Math.PI), 0));
+    const sz = e.size * (0.15 + 0.85 * vis) * (1 + 0.04 * kick) + 0.0001;
+    eyes.setMatrixAt(n, m4.compose(e.pos, e.q, s3.set(sz, sz, sz)));
+    eyes.setColorAt(n, eyeCol.setRGB(e.seed, Math.sin(Math.min(1, e.blink) * Math.PI), vis));   // (blue: how far out of the haze)
+    n++;
   });
+  eyes.count = n; eyes.visible = n > 0;
   eyes.instanceMatrix.needsUpdate = true;
   eyes.instanceColor.needsUpdate = true;
 }
@@ -1381,7 +1428,17 @@ function updateFlock(dt, now, kick, fire) {
 const clock = new THREE.Clock();
 state.clockNow = 0;
 let lastXRTime = 0;
+// Every shader in the scene (all the worlds, the portal's copy, eyes, planets...) is compiled up front, in the
+// background, the moment VR starts: compiling one the first time it's needed froze the headset for up to a second,
+// right as a portal opened. (Called inside a VR frame, so they're built for exactly the headset's own target.)
+let precompiled = false;
+function precompile() {
+  if (precompiled) return; precompiled = true;
+  try { const p = renderer.compileAsync(scene, camera); if (p && p.catch) p.catch(() => {}); } catch (e) { try { renderer.compile(scene, camera); } catch (e2) {} }
+}
 function frame(time) {
+  const cpu0 = performance.now();
+  if (renderer.xr.isPresenting) precompile();
   // in VR, frame times come from the headset's own frame clock (steady), not from when this code happened to run
   let rawDt = Math.min(clock.getDelta(), 0.1);
   if (renderer.xr.isPresenting && time) { if (lastXRTime && time > lastXRTime) rawDt = Math.min((time - lastXRTime) / 1000, 0.1); lastXRTime = time; } else lastXRTime = 0;
@@ -1399,7 +1456,7 @@ function frame(time) {
       if (state.nextEvent <= 0 && state.tr.phase === 'none') { happen(); state.nextEvent = rand(14, 24); }
     }
     updateCollapse(dt); updateDive(dt);
-    for (let i = state.timers.length - 1; i >= 0; i--) if (state.timers[i].at <= now) { const t = state.timers[i]; state.timers.splice(i, 1); t.fn(); }
+    for (let i = state.timers.length - 1; i >= 0; i--) if (state.timers[i].at <= now) { const t = state.timers[i]; state.timers.splice(i, 1); if (t.at >= 0) t.fn(); }
   }
   headWorld(head);
   const ch = CHAPTERS[state.chapter];
@@ -1456,7 +1513,11 @@ function frame(time) {
   } else music.paint.right = null;
 
   flockVis = Math.max(0.0001, magic);
-  if (state.started) { updateEyes(dt, kick); updateFlock(dt * state.timeScale, now, kick, fire); updatePortal(dt); }
+  if (state.started) {
+    updateEyes(dt, kick); updateFlock(dt * state.timeScale, now, kick, fire); updatePortal(dt);
+    creatures.update(dt * state.timeScale, state.flow, head, eyeFwd, CHAPTERS[state.chapter].world,
+      { reality: !!CHAPTERS[state.chapter].reality, bend: state.bend, journey: state.mode === 'journey', speed: Math.max(state.curSpeed, CHAPTERS[state.chapter].speed * state.speedSetting * 0.8), show: sky.visible && !state.passthrough });
+  }
 
   sky.position.copy(head); lobbyBg.position.copy(head); stars.position.copy(head);
   { const isVoid = s => (s === 0 ? 1 : 0); starMat.uniforms.uVis.value = CHAPTERS[state.chapter] && !CHAPTERS[state.chapter].reality ? isVoid(U.uSky.value) * (1 - U.uSkyMix.value) + isVoid(U.uSky2.value) * U.uSkyMix.value : 0;
@@ -1470,16 +1531,16 @@ function frame(time) {
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
-  updateRings(dt);
+  sparkMat.uniforms.uNow.value = state.clockNow; sparkMat.uniforms.uPx.value = renderer.xr.isPresenting ? 800 : innerHeight * 0.9;
   worlds.warm(renderer);   // upload freshly built meshes a couple at a time, never all at once
   let folded;
   { const h = diagBegin('world'); folded = renderBackground(); diagEnd(h); }
   worlds.update(camera, head, !folded && sky.visible && !state.passthrough);   // (when folded, it was drawn into the fold texture)
   updatePortalWorld();
   { const h = diagBegin('main'); renderer.render(scene, camera); diagEnd(h); }
-  diagFrame(rawDt);
+  diagFrame(rawDt, performance.now() - cpu0);
 }
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { look: (y, p) => { yaw = y; pitch = p; }, frame, backToMenu, birds, enterWorld, enterPortal, openPortalAhead, closePortal, portal, portalMask, worlds, worldsB, renderBackground, updatePortalWorld, setMeshWorlds: v => (meshWorlds = v), get perfInfo() { return { q: perf.res, detail: perf.detail() }; }, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, comps, compMats, eyeCam, mainCube, portalCube, cubeStep, cubeRestart, skyMain, skyNext, planets, planetGroup, waveRings, wave, shockwave, eyeData, PU, PPATH, pathXY, joinPath, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { look: (y, p) => { yaw = y; pitch = p; }, frame, backToMenu, birds, enterWorld, enterPortal, openPortalAhead, closePortal, portal, portalMask, worlds, worldsB, renderBackground, updatePortalWorld, setMeshWorlds: v => (meshWorlds = v), get perfInfo() { return { q: perf.res, detail: perf.detail() }; }, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, comps, compMats, eyeCam, mainCube, portalCube, cubeStep, cubeRestart, skyMain, skyNext, planets, planetGroup, sparks, burstSparks, creatures, shockwave, eyeData, PU, PPATH, pathXY, joinPath, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, toggleSlow, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
