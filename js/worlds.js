@@ -12,13 +12,32 @@ const fract = x => x - Math.floor(x);
 const hash3 = (x, y, z) => { x = fract(x * 0.3183099 + 0.1) * 17; y = fract(y * 0.3183099 + 0.1) * 17; z = fract(z * 0.3183099 + 0.1) * 17; return fract(x * y * z * (x + y + z)); };
 const hash2 = (x, y) => fract(Math.sin(x * 127.1 + y * 311.7) * 43758.5453);
 
-export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
+// Shared by every instance (the world you're in, and the next one seen through a portal): the mesher, the
+// meshes it built, and the queue that uploads them to the GPU a few at a time.
+let SHARED = null;
+function shared() {
+  if (SHARED) return SHARED;
+  const worker = new Worker(new URL('./meshgen-worker.js?v=34', import.meta.url));
+  const pending = new Map();
+  worker.onmessage = e => { const cb = pending.get(e.data.id); pending.delete(e.data.id); if (cb) cb(e.data); };
+  const warmRT = new THREE.WebGLRenderTarget(4, 4), warmScene = new THREE.Scene(), warmCam = new THREE.OrthographicCamera();
+  const warmMat = new THREE.ShaderMaterial({ vertexShader: 'attribute float aAOv; void main(){ gl_Position = vec4(position*0.0 + normal*0.0 + aAOv*0.0, 1.0); }', fragmentShader: 'void main(){ gl_FragColor = vec4(0.0); }' });
+  const warmMesh = new THREE.Mesh(new THREE.BufferGeometry(), warmMat); warmMesh.frustumCulled = false; warmScene.add(warmMesh);
+  SHARED = { worker, pending, jobId: 0, tileSets: {}, warmQueue: [], warmRT, warmScene, warmCam, warmMesh };
+  return SHARED;
+}
+
+// sky: { tSkyA, tSkyB, uSkyF } (the sky this world's haze fades into); stencil: draw only inside the portal
+// (stencil 1); order: render order base
+export function createWorlds({ SH, U, scene, camera, pathXY, detail, sky, stencil = false, order: ORDER = 0 }) {
+  const SHR = shared();
   // ---------------------------------------------------------------- GLSL
   const COMMON_M = SH.COMMON.split('cameraPosition').join('uHead');   // shapes deform around the head, the same for both eyes
   const HEAD = 'precision highp float;\n' + SH.UNI + /* glsl */`
-  uniform sampler2D tBg0, tBg1; uniform vec3 uBgInfo;
+  uniform samplerCube tSkyA, tSkyB; uniform float uSkyF;   // the sky (two cube maps, cross-faded), for the haze
   uniform float uCarve, uCap, uZ0, uY0, uBulbShift, uGlow, uUpper, uRange, uAppear;
-  varying vec3 vPos; varying vec3 vQ; varying vec3 vN; varying float vAO; varying vec3 vAux;
+  uniform float uRound;   // 1 = spheres: the exact round outline is traced per pixel inside a slightly larger polyhedron
+  varying vec3 vPos; varying vec3 vQ; varying vec3 vN; varying float vAO; varying vec3 vAux; varying float vRad;
   // lighting computed per vertex (the Quest can't afford it per pixel at full resolution)
   varying vec3 vDiff;    // everything that doesn't depend on the exact per-pixel normal: diffuse, ambient, translucency, glow, emission
   varying vec3 vRefl;    // reflected environment (multiplied by the per-pixel fresnel)
@@ -90,11 +109,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   }
 `;
   const BGAT = /* glsl */`
-  vec3 bgAt(){   // the (already graded) sky behind this pixel, from the background pass of this eye
-    float e = (uBgInfo.z > 1.5 && gl_FragCoord.x >= uBgInfo.x) ? 1.0 : 0.0;
-    vec2 uv = vec2(gl_FragCoord.x - e*uBgInfo.x, gl_FragCoord.y)/uBgInfo.xy;
-    return e > 0.5 ? texture2D(tBg1, uv).rgb : texture2D(tBg0, uv).rgb;
-  }
+  vec3 bgAt(vec3 rd){ return mix(textureCube(tSkyA, rd).rgb, textureCube(tSkyB, rd).rgb, uSkyF); }   // the (graded) sky in this direction
   float dither(){ return (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + fract(uTime)*7.0)*43758.5453) - 0.5)/255.0; }
 `;
   // per pixel: only what needs the exact normal and view (fresnel, highlight) plus fog and the grade
@@ -118,7 +133,12 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     if(uDepthOnly > 0.5){ if(uCarve > 0.5 && cutAway()) discard; gl_FragColor = vec4(0.0); return; }
     if(uCarve > 1.5 && cutAway()) discard;   // (cut pieces without a depth pass)
     vec3 dv = vPos - cameraPosition; float t = length(dv); vec3 rd = dv/t;
-    vec3 n = uW == 0 ? normalize(vQ - vAux) : normalize(vN);   // blobs: exactly round
+    vec3 n = normalize(vN);
+    if(uRound > 0.5){   // spheres: hit the true sphere (centre vAux, radius vRad) for a perfectly round outline and normal
+      vec3 oc = cameraPosition - vAux; float b = dot(oc, rd), h = b*b - dot(oc, oc) + vRad*vRad;
+      if(h > 0.0){ float th = -b - sqrt(h); if(th > 0.0){ t = th; n = normalize(oc + rd*th); } }
+      else if(uWaveAge > 8.0 && uMelt < 0.01 && uCollapse < 0.01) discard;   // (while a ripple bends it, keep the mesh outline)
+    }
     vec3 diffC = vDiff;
     if(uCarve > 0.5 && !gl_FrontFacing){
       // inside of a solid seen through the corridor cut: shade it as the corridor wall
@@ -154,7 +174,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     vec3 col = finishCol(surf, rd, 1.3);
     float edge = smoothstep(min(uFar, uRange)*0.72, min(uFar, uRange), t);   // things fade in out of the haze at the edge of view, never pop
     float fogK = exp(-t*uFog) * (1.0 - edge) * uAppear;
-    col = mix(bgAt()*mix(0.78, 1.0, edge), col, fogK);
+    col = mix(bgAt(rd)*mix(0.78, 1.0, edge), col, fogK);
     gl_FragColor = vec4(col + dither(), 1.0);
   }`;
 
@@ -166,7 +186,9 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   attribute vec3 aCm;   // vertex lattice position (relative to its level's centre) and level
   attribute vec2 aQd;   // the quad it belongs to
   uniform vec2 uClipC[8]; uniform float uClipS0;
-  const float CN = 48.0;
+#ifndef CN
+  #define CN 48.0
+#endif
   vec2 cmXZ(vec2 v, float L){ return uClipC[int(L)] + v*uClipS0*exp2(L); }
   bool inFiner(vec2 q, float L){   // is this quad covered by the finer level inside it?
     if(L < 0.5) return false;
@@ -182,8 +204,8 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     return vec2(0.0);
   }
 `;
-  function clipGeo(levels) {
-    const n = 48, half = n / 2, cm = [], qd = [], idx = [];
+  function clipGeo(levels, n = 48) {
+    const half = n / 2, cm = [], qd = [], idx = [];
     let base = 0;
     for (let L = 0; L < levels; L++) for (let qj = -half; qj < half; qj++) for (let qi = -half; qi < half; qi++) {
       for (const [di, dj] of [[0, 0], [1, 0], [1, 1], [0, 1]]) { cm.push(qi + di, qj + dj, L); qd.push(qi, qj); }
@@ -283,7 +305,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
       col += rainbow(uWaveAge*0.3) * exp(-wr*wr*0.3) * exp(-uWaveAge*0.4) * 0.8;
     }
     col = finishCol(lin(col), rd, 1.45);
-    if(uUpper < 0.5) col = mix(col, bgAt(), max(smoothstep(420.0, 500.0, t), 1.0 - uAppear));   // the far edge melts into the sky
+    if(uUpper < 0.5) col = mix(col, bgAt(rd), max(smoothstep(420.0, 500.0, t), 1.0 - uAppear));   // the far edge melts into the sky
     gl_FragColor = vec4(col + dither(), alpha);
   }`;
   // the ocean's distant mountains: a ring of real geometry far out, so their outline is crisp
@@ -355,7 +377,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     float rr = c*(0.12 + 0.07*sin(h*TAU + uTime*0.7)) + 0.3*kick();
     rr = min(rr*(0.6 + 1.8*keep/0.32), c*0.5 - 0.8);
     vec3 n = normalize(position);
-    outV((ctr + n*rr)*uScale, n, 1.0, ctr*uScale);
+    outV((ctr + n*rr*1.05)*uScale, n, 1.0, ctr*uScale); vRad = rr*uScale;
   }`,
     blocks: /* glsl */`
   attribute vec3 aCell; attribute vec4 aBox;
@@ -408,29 +430,26 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     vec2 q0 = rot(-tw)*vec2(-wig, 0.0);
     vec3 n = normalize(position);
     vec3 ctr = vec3((id.x + 0.5)*6.0 + q0.x, yb, (id.y + 0.5)*6.0 + q0.y);
-    vec3 s = (ctr + n*(0.8 + 0.25*kick()))*uScale;
-    s.x += bendAround((id + 0.5)*6.0*uScale, ctr.y*uScale);
-    outV(s, n, 1.0, vec3(0.0));
+    float br = (0.8 + 0.25*kick())*uScale;
+    vec3 c = ctr*uScale; c.x += bendAround((id + 0.5)*6.0*uScale, ctr.y*uScale);
+    outV(c + n*br*1.05, n, 1.0, c); vRad = br;
   }`,
     ground: CLIP + /* glsl */`
-  float dunesHL(vec2 xz, float sp){
-    vec2 c = xz*0.06; float h = 0.0, a = 1.0, fr = 0.06;
-    for(int i=0;i<4;i++){
-      float wgt = smoothstep(2.0*sp, 5.0*sp, TAU/fr);
-      h += a*wgt*sin(c.x + sin(c.y*0.7))*cos(c.y*1.1 + sin(c.x*0.6));   // (still: no slow morphing)
-      c = rot(0.7)*c*2.1; a *= 0.45; fr *= 2.1;
-    }
-    return h*12.0*(1.0 + 0.3*uDna.x) - 1.5;
+  // one fixed landscape: the same shape at every distance (nothing grows in as you approach)
+  float dunesH(vec2 xz){
+    vec2 c = xz*0.06; float h = 0.0, a = 1.0;
+    for(int i=0;i<3;i++){ h += a*sin(c.x + sin(c.y*0.7))*cos(c.y*1.1 + sin(c.x*0.6)); c = rot(0.7)*c*2.1; a *= 0.45; }
+    return h*12.0*(1.0 + 0.3*uDna.x) - 1.5 + uPathOff.y;
   }
   void main(){
     float L = aCm.z;
     if(inFiner(aQd, L)){ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     vec2 xz = cmXZ(aCm.xy, L);
-    float sp = max(length(xz - uHead.xz)*0.045, 0.05), e = max(sp, 0.3);
-    float y = dunesHL(xz, sp);
+    float y = dunesH(xz);
     vec2 sd = stitchDir(aCm.xy);
-    if(sd.x + sd.y > 0.5){ vec2 a = cmXZ(aCm.xy + sd, L), b = cmXZ(aCm.xy - sd, L); y = 0.5*(dunesHL(a, max(length(a - uHead.xz)*0.045, 0.05)) + dunesHL(b, max(length(b - uHead.xz)*0.045, 0.05))); }
-    vec3 n = normalize(vec3(y - dunesHL(xz + vec2(e, 0.0), sp), e, y - dunesHL(xz + vec2(0.0, e), sp)));
+    if(sd.x + sd.y > 0.5) y = 0.5*(dunesH(cmXZ(aCm.xy + sd, L)) + dunesH(cmXZ(aCm.xy - sd, L)));
+    float e = 0.8;
+    vec3 n = normalize(vec3(dunesH(xz - vec2(e, 0.0)) - dunesH(xz + vec2(e, 0.0)), 2.0*e, dunesH(xz - vec2(0.0, e)) - dunesH(xz + vec2(0.0, e))));
     outV(vec3(xz.x, y, xz.y), n, 0.65 + 0.35*n.y, vec3(0.0));
   }`,
     islands: /* glsl */`
@@ -440,7 +459,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     vec3 u = normalize(position);
     vec3 e = u*7.0/vec3(1.0, 2.2, 1.0);
     e *= (7.0 - 2.0*sin(e.x*0.5)*sin(e.z*0.5))/7.0;
-    float cy = 11.0 + 4.0*sin((cc.x + e.x)*0.05 + (cc.y + e.z)*0.03);
+    float cy = 11.0 + uPathOff.y + 4.0*sin((cc.x + e.x)*0.05 + (cc.y + e.z)*0.03);
     vec3 n = normalize(e*vec3(1.0, 4.84, 1.0)/7.0 + vec3(cos(e.x*0.5)*sin(e.z*0.5), 0.0, sin(e.x*0.5)*cos(e.z*0.5)));
     outV(vec3(cc.x + e.x, cy + e.y, cc.y + e.z), n, 0.75 + 0.25*n.y, vec3(0.0));
   }`,
@@ -496,8 +515,15 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   // ---------------------------------------------------------------- materials
   const GLOW = { value: 0.3 };   // per world, set on entry
   const RANGE = { value: 100 };   // per world: how far its geometry reaches
-  const extra = (o = {}) => Object.assign({}, U, { uCarve: { value: 2 }, uCap: { value: 1 }, uZ0: { value: 0 }, uY0: { value: 0 }, uBulbShift: { value: 0 }, uUpper: { value: 0 }, uGlow: GLOW, uDepthOnly: { value: 0 }, uRange: RANGE }, o);
-  const surfMat = (vmain, o = {}, side = THREE.FrontSide) => new THREE.ShaderMaterial({ uniforms: extra(o), vertexShader: VHEAD + vmain, fragmentShader: FRAG, side });
+  const extra = (o = {}) => Object.assign({}, U, sky, { uCarve: { value: 2 }, uCap: { value: 1 }, uZ0: { value: 0 }, uY0: { value: 0 }, uBulbShift: { value: 0 }, uUpper: { value: 0 }, uGlow: GLOW, uDepthOnly: { value: 0 }, uRange: RANGE, uRound: { value: 0 } }, o);
+  const allMats = [];
+  // the portal's world draws only where the portal is (stencil 1)
+  // (and this world's see-through pieces, drawn after everything solid, must not cover the portal)
+  const stencilize = m => {
+    if (stencil || m.transparent) { m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = stencil ? THREE.EqualStencilFunc : THREE.NotEqualStencilFunc; m.stencilZPass = m.stencilZFail = m.stencilFail = THREE.KeepStencilOp; }
+    allMats.push(m); return m;
+  };
+  const surfMat = (vmain, o = {}, side = THREE.FrontSide) => stencilize(new THREE.ShaderMaterial({ uniforms: extra(o), vertexShader: VHEAD + vmain, fragmentShader: FRAG, side }));
 
   // ---------------------------------------------------------------- geometry helpers
   function instGeo(base, attrs) {
@@ -588,7 +614,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
     return Math.hypot(x - px, (y - py) * 1.25) < room + r * 1.25;
   };
   const group = new THREE.Group(); group.name = 'meshWorlds'; scene.add(group);
-  const mk = (geo, mat, order = 0) => { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.renderOrder = order; m.visible = false; group.add(m); return m; };
+  const mk = (geo, mat, order = 0) => { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.renderOrder = ORDER + order; m.visible = false; group.add(m); if (!allMats.includes(mat)) stencilize(mat); return m; };
   // solid pieces keep the GPU's early depth rejection; the few that touch the corridor get the cutting material
   const pair = (base, attrs, vmain, o = {}) => {
     const solid = mk(instGeo(base, attrs), surfMat(vmain, { ...o, uCarve: { value: 0 } }));
@@ -628,7 +654,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   }
   // ---- 0: giant orbs ----
   {
-    const near = pair(sphere(3), [['aCell', 3, 900]], V.orbs), far = mk(instGeo(sphere(2), [['aCell', 3, 5000]]), surfMat(V.orbs, { uCarve: { value: 0 } }));
+    const near = pair(sphere(3), [['aCell', 3, 900]], V.orbs, { uRound: { value: 1 } }), far = mk(instGeo(sphere(2), [['aCell', 3, 5000]]), surfMat(V.orbs, { uCarve: { value: 0 }, uRound: { value: 1 } }));
     const tF = triCount(far.geometry);
     worlds[0] = {
       meshes: [...near.meshes, far],
@@ -670,9 +696,9 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   }
   // ---- 4: the watchers' forest (stalks and bulbs) ----
   {
-    const stalks = pair(gridGeo(18, 60, 0, TAU, -26, 26, true), [['aCell', 2, 400]], V.stalks);
+    const stalks = pair(gridGeo(14, 44, 0, TAU, -26, 26, true), [['aCell', 2, 400]], V.stalks);
     stalks.solid.material.side = THREE.DoubleSide;
-    const bulbs = pair(sphere(2), [['aBulb', 3, 4000]], V.bulbs);
+    const bulbs = pair(sphere(2), [['aBulb', 3, 4000]], V.bulbs, { uRound: { value: 1 } });
     const mats = [stalks.solid, stalks.cut, bulbs.solid, bulbs.cut].map(m => m.material.uniforms);
     worlds[4] = {
       meshes: [...stalks.meshes, ...bulbs.meshes],
@@ -689,7 +715,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
           // a stalk crosses the corridor if the path passes close to it at any height: check at the path's own height
           if (d < 2.5 * S && U.uPathOn.value < 0.5) continue;   // (pilot: not right on top of you)
           LS.push([x, z]);
-          const kn = d < 40 ? 4 : 2;   // bulbs up and down the stalk around your height
+          const kn = 4;   // bulbs up and down the stalk around your height (as many far away as near: nothing appears as you approach)
           const k0 = Math.round((y0 - 2) / 4) - shift;
           for (let b = -kn; b <= kn; b++) LB.push([x, z, k0 + b]);
         }
@@ -699,17 +725,19 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   }
   // ---- 7: canyon lands (ground and floating islands) ----
   {
-    const ground = mk(clipGeo(5), surfMat(V.ground, { uCap: { value: 0 }, uCarve: { value: 0 }, ...clipUniforms() }, THREE.DoubleSide));
+    const groundMat = surfMat(V.ground, { uCap: { value: 0 }, uCarve: { value: 0 }, ...clipUniforms() }, THREE.DoubleSide); groundMat.defines = { CN: '96.0' };
+    const ground = mk(clipGeo(4, 96), groundMat);
     const isl = pair(sphere(3), [['aCell', 2, 300]], V.islands);
     worlds[7] = {
       meshes: [ground, ...isl.meshes],
       update() {
         const R = Math.min(U.uFar.value, 280), n = Math.ceil(R / 40), hi = [Math.floor(head.x / 40), Math.floor(head.z / 40)], L = [], LC = [];
-        RANGE.value = R; clipCentres(ground.material, 0.8, 5);
+        RANGE.value = R; clipCentres(ground.material, 0.8, 4);
+        const iy = 11 + U.uPathOff.value.y;
         for (let i = -n; i <= n; i++) for (let k = -n; k <= n; k++) {
           const x = hi[0] + i, z = hi[1] + k, wx = (x + 0.5) * 40, wz = (z + 0.5) * 40;
-          if (Math.hypot(wx - head.x, wz - head.z) > R + 30 || !visible(wx, 11, wz, 12)) continue;
-          if (touchesCut(wx, 11, wz, 9)) continue;
+          if (Math.hypot(wx - head.x, wz - head.z) > R + 30 || !visible(wx, iy, wz, 12)) continue;
+          if (touchesCut(wx, iy, wz, 9)) continue;
           L.push([x, z]);
         }
         fillPair(isl, 'aCell', L, LC, 300);
@@ -735,38 +763,32 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   const FRACTAL = {
     // cell: size xyz + origin xyz in the field's own space; toField maps a world point into it (roughly)
     // radii: [fine within, medium within] metres of the nearest point; tube: only cells this close to the flight path
-    1: { cell: [TAU, TAU, TAU, 0, 0, 0], blocks: 1, lods: [0.26, 0.5, 0.75], iso: [0.1, 0.26, 0.38], ao: 0.5,
-         scale: () => U.uScale.value / (1.2 * (1 + 0.3 * U.uDna.value.x)), toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [6, 18], tube: 34, far: 80 },
-    3: { cell: [7, 7, 7, -3.5, -3.5, -3.5], blocks: 2, lods: [0.04, 0.1, 0.24], iso: [0.02, 0.05, 0.12], ao: 0.15,
-         scale: () => U.uScale.value / 0.2, toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [10, 45], tube: 70, far: 130, noFade: true },
-    6: { cell: [2, 2, 2, -1, -1, -1], blocks: 1, lods: [0.034, 0.08, 0.2], iso: [0.013, 0.03, 0.08], ao: 0.08,
-         scale: () => U.uScale.value / 0.28, toField: (p, s) => [p.x / s + 0.3, p.y / s + 0.7, p.z / s + 0.1], radii: [6, 28], tube: 40, far: 120 },
-    5: { cell: [18, 18, 9, -9, -9, -4.5], blocks: 1, lods: [0.45, 0.9, 2.0], iso: [0, 0, 0], ao: 0.5,
-         scale: () => 1, toField: p => { const [px, py] = pathXY(p.z); return [p.x - px, p.y - py, p.z]; }, radii: [6, 22], tube: 32, far: 80, kifs: true },
+    1: { cell: [TAU, TAU, TAU, 0, 0, 0], blocks: 1, lods: [0.36, 0.5, 0.7], iso: [0.26, 0.26, 0.26], ao: 0.5,
+         scale: () => U.uScale.value / (1.2 * (1 + 0.3 * U.uDna.value.x)), toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [5, 14], tube: 30, far: 62 },
+    3: { cell: [7, 7, 7, -3.5, -3.5, -3.5], blocks: 2, lods: [0.05, 0.1, 0.16], iso: [0.05, 0.05, 0.05], ao: 0.15,
+         scale: () => U.uScale.value / 0.2, toField: (p, s) => [p.x / s, p.y / s, p.z / s], radii: [12, 40], tube: 60, far: 100 },
+    6: { cell: [2, 2, 2, -1, -1, -1], blocks: 1, lods: [0.04, 0.08, 0.14], iso: [0.05, 0.05, 0.05], ao: 0.08,
+         scale: () => U.uScale.value / 0.28, toField: (p, s) => [p.x / s + 0.3, p.y / s + 0.7, p.z / s + 0.1], radii: [6, 18], tube: 34, far: 80 },
+    5: { cell: [18, 18, 9, -9, -9, -4.5], blocks: 1, lods: [0.6, 0.9, 1.3], iso: [0.35, 0.35, 0.35], ao: 0.5,
+         scale: () => 1, toField: p => { const [px, py] = pathXY(p.z); return [p.x - px, p.y - py, p.z]; }, radii: [5, 14], tube: 26, far: 50, kifs: true },
   };
-  const worker = new Worker(new URL('./meshgen-worker.js?v=33', import.meta.url));
-  const pending = new Map(); let jobId = 0;
-  worker.onmessage = e => { const cb = pending.get(e.data.id); pending.delete(e.data.id); if (cb) cb(e.data); };
-  const tileSets = {};   // key "world:dna" -> { ready, lods: [[geometry per block]] }
-  // New meshes are uploaded to the GPU one at a time in the background (drawing a big one for the first time
+  // New meshes are uploaded to the GPU a couple at a time in the background (drawing a big one for the first time
   // mid-flight would stall a frame): each is drawn once, tiny and off-screen, by warm().
-  const warmQueue = [], warmRT = new THREE.WebGLRenderTarget(4, 4), warmScene = new THREE.Scene(), warmCam = new THREE.OrthographicCamera();
-  const warmMat = new THREE.ShaderMaterial({ vertexShader: 'attribute float aAOv; void main(){ gl_Position = vec4(position*0.0 + normal*0.0 + aAOv*0.0, 1.0); }', fragmentShader: 'void main(){ gl_FragColor = vec4(0.0); }' });
-  const warmMesh = new THREE.Mesh(new THREE.BufferGeometry(), warmMat); warmMesh.frustumCulled = false; warmScene.add(warmMesh);
   function warm(renderer, budget = 2) {
-    if (!warmQueue.length) return;
+    const S = SHR; if (!S.warmQueue.length) return;
     const prev = renderer.getRenderTarget(), xrOn = renderer.xr.enabled;
-    renderer.xr.enabled = false; renderer.setRenderTarget(warmRT);
-    for (let i = 0; i < budget && warmQueue.length; i++) { warmMesh.geometry = warmQueue.shift(); renderer.render(warmScene, warmCam); }
+    renderer.xr.enabled = false; renderer.setRenderTarget(S.warmRT);
+    for (let i = 0; i < budget && S.warmQueue.length; i++) { S.warmMesh.geometry = S.warmQueue.shift(); renderer.render(S.warmScene, S.warmCam); }
     renderer.xr.enabled = xrOn; renderer.setRenderTarget(prev);
   }
+  const fractalKey = (w, dnaArr) => w + ':' + dnaArr.map(v => v.toFixed(3)).join(',');
   function requestFractal(w, dnaArr) {
-    const key = w + ':' + dnaArr.map(v => v.toFixed(3)).join(',');
-    if (tileSets[key]) return tileSets[key];
-    const F = FRACTAL[w], set = { ready: false, lods: null, key };
-    tileSets[key] = set;
-    const id = ++jobId;
-    pending.set(id, data => {
+    const key = fractalKey(w, dnaArr);
+    if (SHR.tileSets[key]) return SHR.tileSets[key];
+    const F = FRACTAL[w], set = { ready: false, warm: false, lods: null, key };
+    SHR.tileSets[key] = set;
+    const id = ++SHR.jobId;
+    SHR.pending.set(id, data => {
       set.lods = data.lods.map(blocks => blocks.map(m => {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3));
@@ -774,9 +796,10 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
         return g;
       }));
       set.ready = true;
-      for (const blocks of set.lods) for (const g of blocks) warmQueue.push(g);
+      for (const blocks of set.lods) for (const g of blocks) SHR.warmQueue.push(g);
+      const last = set.lods[set.lods.length - 1]; set.lastGeo = last[last.length - 1];
     });
-    worker.postMessage({ id, world: w, dna: dnaArr, lods: F.lods, blocks: F.blocks, cell: F.cell, iso: F.iso, aoScale: F.ao });
+    SHR.worker.postMessage({ id, world: w, dna: dnaArr, lods: F.lods, blocks: F.blocks, cell: F.cell, iso: F.iso, aoScale: F.ao });
     return set;
   }
   const tileV = V.tiles.replace('attribute float aAO;', 'attribute float aAOv;').replace('outV(s, n, aAO,', 'outV(s, n, aAOv,');
@@ -838,7 +861,7 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
           const ox = (bi - (((bi % B) + B) % B)) * bs[0], oy = (bj - (((bj % B) + B) % B)) * bs[1], oz = (bk - (((bk % B) + B) % B)) * bs[2];
           const put = (L, f) => groups[cut + (f < 1.5 ? 2 : 0)][L][mi].push([ox, oy, oz, f]);
           // detail levels cross-fade over a band instead of snapping (f: keep-fraction; negative = the complementary half)
-          const w0 = F.noFade ? 0 : r0 * 0.3, w1 = F.noFade ? 0 : r1 * 0.2;
+          const w0 = 0, w1 = 0;   // (no dithered cross-fade: every level has the same shape, so a switch only changes the tessellation)
           if (near < r0 - w0) put(0, 2);
           else if (near < r0 + w0) { const x = (near - (r0 - w0)) / (2 * w0); put(0, 1 - x); put(1, -x); }
           else if (near < r1 - w1) put(1, 2);
@@ -872,26 +895,32 @@ export function createWorlds({ SH, U, scene, camera, pathXY, detail }) {
   let cur = null, curW = -1;
   function setWorld(ch) {
     if (cur) { cur.meshes.forEach(m => (m.visible = false)); if (cur.leave) cur.leave(); }
+    if (!ch) { cur = null; curW = -1; group.visible = false; return; }
     curW = ch.world; cur = worlds[curW] || null;
-    GLOW.value = { 0: 0.25, 1: 0.5, 2: 0.3, 3: 0.9, 4: 0.45, 5: 0.6, 6: 1.0, 7: 0.15, 8: 0.35, 9: 0.2 }[curW] ?? 0.3;
+    GLOW.value = { 0: 0.25, 1: 0.45, 2: 0.3, 3: 0.22, 4: 0.45, 5: 0.45, 6: 0.55, 7: 0.15, 8: 0.35, 9: 0.2 }[curW] ?? 0.3;   // (the haze that builds with distance: too much washes shapes out)
     if (cur) { if (cur.enter) cur.enter(ch); cur.meshes.forEach(m => (m.visible = true)); }
   }
   function prepare(chapters) { for (const ch of chapters) if (FRACTAL[ch.world]) requestFractal(ch.world, ch.dna); }
-  function update(cam, headPos, show) {
+  // view: an optional frustum to cull by instead of the camera's (the portal's view cone)
+  function update(cam, headPos, show, view) {
     group.visible = !!show && !!cur;
     if (!group.visible) return;   // (stats keep the last real pass, e.g. the kaleidoscope's)
     stats.tris = 0; stats.draws = 0;
     head.copy(headPos);
-    cam.updateMatrixWorld();
-    projView.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    frustum.setFromProjectionMatrix(projView);
-    // widen the view test a little (both eyes, head turning between updates)
     const inTransition = U.uCollapse.value > 0.02;
-    for (const p of frustum.planes) p.constant += inTransition ? 25 : 4;
+    if (view) frustum.copy(view);
+    else {
+      cam.updateMatrixWorld();
+      projView.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      frustum.setFromProjectionMatrix(projView);
+      // widen the view test a little (both eyes, head turning between updates)
+      for (const p of frustum.planes) p.constant += inTransition ? 25 : 4;
+    }
     cullOn = !inTransition || U.uCollapseKind.value !== 0;   // only the mirror fold brings things from behind you into view
     if (cur.meshes.length) cur.meshes.forEach(m => (m.visible = true));
     cur.update();
   }
-  const ready = ch => !FRACTAL[ch.world] || (tileSets[ch.world + ':' + ch.dna.map(v => v.toFixed(3)).join(',')] || {}).ready;
-  return { group, setWorld, update, prepare, stats, ready, warm, get current() { return curW; } };
+  // built, and uploaded to the GPU (nothing left to pop in)
+  const ready = ch => { if (!FRACTAL[ch.world]) return true; const s = SHR.tileSets[fractalKey(ch.world, ch.dna)]; return !!(s && s.ready && !SHR.warmQueue.includes(s.lastGeo)); };
+  return { group, setWorld, update, prepare, stats, ready, warm, materials: allMats, get current() { return curW; } };
 }

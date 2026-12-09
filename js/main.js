@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { Music, STYLES, SCALE_NAMES } from './music.js?v=33';
-import * as SH from './shaders.js?v=33';
-import { createWorlds } from './worlds.js?v=33';
+import { Music, STYLES, SCALE_NAMES } from './music.js?v=34';
+import * as SH from './shaders.js?v=34';
+import { createWorlds } from './worlds.js?v=34';
 
 const TAU = Math.PI * 2;
 const rand = (a = 0, b = 1) => a + (b - a) * Math.random();
@@ -26,54 +26,75 @@ const FAMILIES = [
 // amp: side-to-side sweep, bob: up-and-down swoops, lift: cruising height
 const SPACE = {
   0:  { scale: 3.5, corridor: 4,   far: 170, fog: 0.011, amp: 1.6, bob: 3,   lift: 0, chamber: 2 },   // giant orbs drifting in a void
-  1:  { scale: 3,   corridor: 5,   far: 130, fog: 0.015, amp: 1.3, bob: 2.5, lift: 0, chamber: 2.5 },   // vast coral caverns
+  1:  { scale: 3,   corridor: 5,   far: 130, fog: 0.021, amp: 1.3, bob: 2.5, lift: 0, chamber: 2.5 },   // vast coral caverns
   2:  { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 1,   lift: 0, chamber: 0 },   // hyperspace tunnel (a tunnel on purpose)
-  3:  { scale: 2.6, corridor: 7,   far: 140, fog: 0.013, amp: 1.4, bob: 2.5, lift: 0, chamber: 4.5 },   // cathedral-sized mandelbox halls
+  3:  { scale: 2.6, corridor: 4.5, far: 140, fog: 0.011, amp: 1.4, bob: 2.5, lift: 0, chamber: 1.2 },   // cathedral-sized mandelbox halls
   4:  { scale: 2.3, corridor: 3.5, far: 120, fog: 0.015, amp: 1.2, bob: 4,   lift: 0, chamber: 1.5 },   // swooping up and down through giant stalks
-  5:  { scale: 1,   corridor: 4, far: 80,  fog: 0.025, amp: 1,   bob: 1.5, lift: 0, chamber: 2.5 },   // the long nave
-  6:  { scale: 3,   corridor: 5,   far: 150, fog: 0.012, amp: 1.5, bob: 2.5, lift: 0, chamber: 3 },   // giant foam chambers
+  5:  { scale: 1,   corridor: 4, far: 80,  fog: 0.03, amp: 1,   bob: 1.5, lift: 0, chamber: 2.5 },   // the long nave
+  6:  { scale: 3,   corridor: 5,   far: 150, fog: 0.017, amp: 1.5, bob: 2.5, lift: 0, chamber: 3 },   // giant foam chambers
   7:  { scale: 1,   corridor: 2,   far: 260, fog: 0.005, amp: 2,   bob: 2,   lift: 24, chamber: 1 },  // soaring high over the canyon lands
   8:  { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 1,   lift: 0, chamber: 0 },   // living tunnel (a tunnel on purpose)
   9:  { scale: 3,   corridor: 6,   far: 180, fog: 0.01,  amp: 1.6, bob: 3,   lift: 0, chamber: 1.5 },   // huge staircases floating in open sky
   10: { scale: 1,   corridor: 3.2, far: 55,  fog: 0.04,  amp: 1,   bob: 0.4, lift: -2.2, chamber: 0 },   // the ocean
 };
-const PATH = { amp: 1, bob: 1, lift: 0 };
+// The flight path's side-to-side sweep is the same in every world (changing it would slide you sideways);
+// each world has its own up-and-down swoops and height, joined onto the path you're on where you enter it.
+const AMP = 1.3;
+const PATH = { amp: AMP, bob: 1, lift: 0, ox: 0, oy: 0 }, PPATH = { ...PATH };   // the world you're in, and the next one (through the portal)
 const SKIES = 6;
 const FOLDS = [0, 3, 5, 6, 8];
 // energy arc of the journey: arrive, climb, peak, come back down
 const ARC = [0.3, 0.45, 0.6, 0.76, 0.9, 1.0, 0.8, 0.5, 0.2];
 function styleFor(e) {
   if (e < 0.3) return pick(['ambient', 'drone', 'gamelan']);
-  if (e < 0.6) return pick(['dub', 'gamelan', 'tribal', 'glitch', 'ambient']);
-  return pick(['psy', 'acid', 'glitch', 'tribal', 'psy']);
+  if (e < 0.6) return pick(['dub', 'gamelan', 'tribal', 'ambient']);
+  return pick(['psy', 'acid', 'tribal', 'psy']);   // (no 'glitch': its bit-crushed sound came across as broken audio)
 }
 function makeChapter(fam, energy) {
   return {
     world: fam.w, sky: Math.floor(Math.random() * SKIES), energy,
     speed: fam.speed * (0.55 + energy * 0.75), dur: Math.round(rand(55, 80)),
     fold: 0, melt: 0,
-    eyes: fam.w === 4 ? 1 : (Math.random() < 0.25 ? rand(0.4, 0.8) : rand(0, 0.2)),            // "Lots"
-    eyesSome: fam.w === 4 ? 0.5 : (Math.random() < 0.15 ? rand(0.08, 0.2) : 0),                 // "Some" (default)
+    // eyes belong to the watchers' forest and the living tunnel; elsewhere only with "Lots"
+    eyes: fam.w === 4 ? 1 : fam.w === 8 ? 0.5 : (Math.random() < 0.25 ? rand(0.4, 0.8) : rand(0, 0.2)),   // "Lots"
+    eyesSome: fam.w === 4 ? 0.45 : fam.w === 8 ? 0.2 : 0,                                                  // "Some" (default)
     style: styleFor(energy), root: 44 + Math.floor(Math.random() * 12), scale: pick(SCALE_NAMES),
     dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)],
   };
 }
-function makeJourney() {
-  let fams = shuffle(FAMILIES);
-  while (fams.length < ARC.length) fams = fams.concat(shuffle(FAMILIES));
-  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 6, dur: 40, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian', dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)] };
-  return [reality, ...ARC.map((e, i) => makeChapter(fams[i], e))];
+const JOURNEY_FAMILIES = FAMILIES.filter(f => f.w !== 2);   // one tunnel ride per journey is plenty (the hyperspace tunnel stays in Pilot)
+// A journey: the ocean (only at the very start), then every other world once, in a shuffled order. When the last
+// one ends you dive into an eye and come out in the first world of a fresh journey, and so on.
+function makeJourney(withOcean = true, avoid = -1) {
+  let fams = shuffle(JOURNEY_FAMILIES);
+  if (fams[0].w === avoid) fams.push(fams.shift());
+  while (fams.length < ARC.length) fams = fams.concat(shuffle(JOURNEY_FAMILIES));
+  const chs = ARC.map((e, i) => makeChapter(fams[i], e));
+  for (let i = 1; i < chs.length; i++) while (chs[i].sky === chs[i - 1].sky) chs[i].sky = Math.floor(Math.random() * SKIES);   // every world its own sky
+  chs[chs.length - 1].loopEnd = true;
+  if (!withOcean) return chs;
+  const reality = { world: 10, reality: true, sky: 0, energy: 0.1, speed: 5, dur: 75, fold: 0, melt: 0, eyes: 0, style: 'reality', root: 50, scale: 'dorian', dna: [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)] };
+  if (chs[0].sky === 0) chs[0].sky = 1 + Math.floor(Math.random() * (SKIES - 1));
+  return [reality, ...chs];
 }
 let CHAPTERS = makeJourney();
 
 // Flight path (must match pathXY in shaders.js)
-const pathXY = z => [(Math.sin(z * 0.031) * 9 + Math.sin(z * 0.011) * 14) * PATH.amp, Math.sin(z * 0.023) * 3.5 * PATH.bob + 1.6 + PATH.lift];
+const pathFor = P => z => [(Math.sin(z * 0.031) * 9 + Math.sin(z * 0.011) * 14) * P.amp + P.ox, Math.sin(z * 0.023) * 3.5 * P.bob + 1.6 + P.lift + P.oy];
+const pathXY = pathFor(PATH), pathXYNext = pathFor(PPATH);
 const pathDX = z => (0.031 * 9 * Math.cos(z * 0.031) + 0.011 * 14 * Math.cos(z * 0.011)) * PATH.amp;
+const pathDYFor = P => z => 0.023 * 3.5 * P.bob * Math.cos(z * 0.023);
+// the next world's path, joined onto `from` at z (same place, same sweep; only the swoops and height change)
+function joinPath(ch, z, from = PATH) {
+  const sp = SPACE[ch.world], P = { amp: AMP, bob: sp.bob, lift: sp.lift, ox: from.ox, oy: 0 };
+  P.oy = pathFor(from)(z)[1] - pathFor(P)(z)[1];
+  return P;
+}
 
 // =====================================================================
 // Renderer, scene, rig
 // =====================================================================
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(1);
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
@@ -91,7 +112,7 @@ const music = new Music();
 const state = {
   mode: 'journey', speedSetting: 1, comfort: true, quality: 'smooth',
   chapter: 0, chTime: 0, s: 0, heading: 0, yawOffset: 0, userSpeed: 1, curSpeed: 0,
-  boost: 0, boostHeld: false, hue: 0, hueVel: 0, flow: 0, energy: 0.3, intensity: 1, timeScale: 1, timeTarget: 1,
+  boost: 0, boostHeld: false, hue: 0, hueVel: 0, flow: 0, energy: 0.3, intensity: 1, timeScale: 1, timeTarget: 1, yc: 0, ycv: 0, pilotNext: null,
   fold: 0, melt: 0, meltTarget: 0, meltBase: 0, invert: 0, invertTarget: 0, flash: 0, waveAge: 99, eyes: 0.1, eyesBase: 0.1,
   vel: new THREE.Vector3(), started: false, sinceAutoPortal: 0, passthrough: false,
   nextEvent: 15, dive: null, eyeMode: 'some', eyesHidden: false, skyMix: 0, skyFading: false, timers: [], bend: 0, bendBoost: 0, boostSmooth: 0, swellRide: 0, beatsDone: new Set(),
@@ -110,7 +131,7 @@ const U = {
   uW: { value: 0 }, uSky: { value: 1 }, uSky2: { value: 1 }, uSkyMix: { value: 0 }, uInvert: { value: 0 },
   uFold: { value: 0 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uPathAmp: { value: 1 }, uPathBob: { value: 1 }, uPathLift: { value: 0 }, uChamber: { value: 0 }, uKAxis: { value: new THREE.Vector3(0, 0, -1) }, uSwell: { value: new THREE.Vector2(0, 0) }, uSteps: { value: 64 }, uBend: { value: 0 }, uCollapse: { value: 0 }, uCollapseKind: { value: 0 }, uShadows: { value: 0 },
   uPix: { value: 0 }, uSkipRect: { value: new THREE.Vector4(-1, -1, -1, -1) },
-  uMtn: { value: 1 }, uAppear: { value: 1 }, uLite: { value: 0 }, uBgOnly: { value: 1 }, uHead: { value: new THREE.Vector3(0, 1.6, 0) }, tBg0: { value: null }, tBg1: { value: null }, uBgInfo: { value: new THREE.Vector3(1, 1, 1) },
+  uMtn: { value: 1 }, uAppear: { value: 1 }, uLite: { value: 0 }, uBgOnly: { value: 1 }, uHead: { value: new THREE.Vector3(0, 1.6, 0) }, uPathOff: { value: new THREE.Vector2() },
 };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(40, 64, 32),
   new THREE.ShaderMaterial({ uniforms: U, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthWrite: false }));
@@ -118,30 +139,31 @@ sky.frustumCulled = false; sky.renderOrder = -1;
 scene.add(sky);
 
 // =====================================================================
-// Portal
+// Portal: a window into the next world. That world's sky and landscape are drawn inside the ring at full
+// resolution (a second copy of the world builder, masked by the stencil buffer), so flying through it simply
+// makes it the world you're in: nothing changes at the crossing.
 // =====================================================================
-const PU = { ...U, uBgOnly: { value: 1 }, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uCollapse: { value: 0 }, uBend: { value: 0 }, uW: { value: 1 }, uSky: { value: 2 }, uSkyMix: { value: 0 }, uDna: { value: new THREE.Vector4() }, uFold: { value: 0 }, uMelt: { value: 0 }, uInvert: { value: 0 } };
+const PU = { ...U, uScale: { value: 1 }, uFar: { value: 55 }, uFog: { value: 0.04 }, uCollapse: { value: 0 }, uBend: { value: 0 }, uW: { value: 1 }, uSky: { value: 2 }, uSky2: { value: 2 }, uSkyMix: { value: 0 },
+  uDna: { value: new THREE.Vector4() }, uFold: { value: 0 }, uMelt: { value: 0 }, uInvert: { value: 0 }, uCorridor: { value: 3.2 }, uChamber: { value: 0 }, uAppear: { value: 1 },
+  uPathAmp: { value: AMP }, uPathBob: { value: 1 }, uPathLift: { value: 0 }, uPathOff: { value: new THREE.Vector2() }, uSwell: { value: new THREE.Vector2() } };
 const portal = new THREE.Group();
 const PORTAL_R = 2.7;
-// inside the ring: the next world's sky, rendered small per eye (renderBackground) and laid in like the sky behind you
-const portalSkyScene = new THREE.Scene();
-const portalSky = new THREE.Mesh(new THREE.SphereGeometry(40, 48, 24), new THREE.ShaderMaterial({ uniforms: PU, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthWrite: false }));
-portalSky.frustumCulled = false; portalSkyScene.add(portalSky);
-const portalRT = [0, 1].map(() => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
-const portalDiscs = [0, 1].map(i => {
-  const m = new THREE.Mesh(new THREE.CircleGeometry(PORTAL_R, 96), new THREE.ShaderMaterial({
-    uniforms: { tWorld: { value: portalRT[i].texture }, uSize: { value: new THREE.Vector2(64, 64) }, tInset: { value: portalRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) },
-                uInRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uInOn: { value: 0 }, tFold: { value: null }, uVP: { value: new THREE.Matrix4() }, uFoldOn: { value: 0 }, uTime: U.uTime, uFold: { value: 0 }, uKAxis: U.uKAxis },
-    vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.DoubleSide }));
-  m.layers.set(i + 1); m.frustumCulled = false; portal.add(m); return m;
-});
+// the ring's inside marks the stencil, first of all (its depth also spares the GPU drawing this world behind it);
+// there the depth is then reset and the next world is drawn (worldsB, skyNext)
+const portalMask = new THREE.Mesh(new THREE.CircleGeometry(PORTAL_R, 128), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, side: THREE.DoubleSide,
+  stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp }));
+portalMask.renderOrder = -5; portalMask.frustumCulled = false; portal.add(portalMask);
+const depthReset = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ colorWrite: false, depthWrite: true, depthFunc: THREE.AlwaysDepth,
+  stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc, stencilZPass: THREE.KeepStencilOp,
+  vertexShader: 'void main(){ gl_Position = vec4(position.xy, 1.0, 1.0); }', fragmentShader: 'void main(){ gl_FragColor = vec4(0.0); }' }));
+depthReset.renderOrder = 11; depthReset.frustumCulled = false; depthReset.visible = false; scene.add(depthReset);
 const rimMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
 const rim1 = new THREE.Mesh(new THREE.TorusGeometry(PORTAL_R + 0.05, 0.09, 16, 160), rimMat);
 const rim2 = new THREE.Mesh(new THREE.TorusGeometry(PORTAL_R + 0.35, 0.03, 8, 6), rimMat);
 const rim3 = new THREE.Mesh(new THREE.TorusGeometry(PORTAL_R + 0.6, 0.02, 8, 3), rimMat);
 portal.add(rim1, rim2, rim3);
 portal.visible = false;
-portal.userData = { active: false, normal: new THREE.Vector3(), side: 1, next: 1, born: 0 };
+portal.userData = { active: false, normal: new THREE.Vector3(), next: 1, born: 0, big: 1 };
 scene.add(portal);
 
 // =====================================================================
@@ -155,7 +177,7 @@ eyes.frustumCulled = false;
 const eyeData = Array.from({ length: EYES }, (_, i) => {
   const seed = Math.random();
   eyes.setColorAt(i, new THREE.Color(seed, 0, 0));
-  return { pos: new THREE.Vector3(0, -999, 0), size: 1, blink: 0, alive: false, ph: Math.random() * 10, seed,
+  return { pos: new THREE.Vector3(0, -999, 0), size: 1, blink: 0, alive: false, vis: 0, ph: Math.random() * 10, seed,
     q: new THREE.Quaternion(), look: new THREE.Vector3(), nextGlance: 0 };
 });
 eyes.instanceColor.needsUpdate = true;
@@ -245,11 +267,72 @@ const starGeo = new THREE.BufferGeometry(); {
   for (let i = 0; i < STARS; i++) { tmpStar.randomDirection().multiplyScalar(600); p.set([tmpStar.x, tmpStar.y, tmpStar.z], i * 3); b[i] = Math.pow(Math.random(), 3); }
   starGeo.setAttribute('position', new THREE.BufferAttribute(p, 3)); starGeo.setAttribute('bright', new THREE.BufferAttribute(b, 1));
 }
+const notInPortal = m => { m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = THREE.NotEqualStencilFunc; m.stencilZPass = m.stencilZFail = m.stencilFail = THREE.KeepStencilOp; return m; };
 const starMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   uniforms: { uVis: { value: 0 }, uTime: U.uTime, uPx: { value: 1 } },
   vertexShader: 'attribute float bright; uniform float uTime, uPx; varying float vB; void main(){ vB = bright*(0.75 + 0.25*sin(uTime*2.0 + position.x)); gl_PointSize = (1.6 + 2.2*bright)*uPx; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.0); }',
   fragmentShader: 'uniform float uVis; varying float vB; void main(){ float r = length(gl_PointCoord - 0.5)*2.0; float a = smoothstep(1.0, 0.3, r); gl_FragColor = vec4(vec3(0.9, 0.93, 1.0)*a*(0.35 + 1.6*vB)*uVis, 1.0); }' });
-const stars = new THREE.Points(starGeo, starMat); stars.frustumCulled = false; stars.renderOrder = -1; scene.add(stars);
+const stars = new THREE.Points(starGeo, notInPortal(starMat)); stars.frustumCulled = false; stars.renderOrder = -1; scene.add(stars);
+
+// Planets for the night sky: a ringed giant, a small moon and a far blue world, hanging at a fixed spot in the
+// sky (they move with your head, like the stars), placed afresh for each world
+const planetGroup = new THREE.Group(); scene.add(planetGroup);
+const SUN = new THREE.Vector3(0.55, 0.35, -0.75).normalize(), tmpP = new THREE.Vector3();
+const PLANET_D = 560;
+const planets = [{ kind: 0, ang: 0.2, ring: true }, { kind: 1, ang: 0.045 }, { kind: 2, ang: 0.075 }].map((p, i) => {
+  const mat = notInPortal(new THREE.ShaderMaterial({ transparent: true, depthWrite: true, vertexShader: SH.planetVert, fragmentShader: SH.planetFrag,
+    uniforms: { uKind: { value: p.kind }, uSeed: { value: Math.random() }, uHue: U.uHue, uTime: U.uTime, uVis: { value: 0 }, uSun: { value: SUN.clone() } } }));
+  const r = PLANET_D * Math.tan(p.ang), mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 96, 48), mat);
+  mesh.renderOrder = 60 + i * 2; mesh.frustumCulled = false; planetGroup.add(mesh);
+  let ring = null;
+  if (p.ring) {
+    ring = new THREE.Mesh(new THREE.RingGeometry(r * 1.35, r * 2.3, 160, 1), notInPortal(new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: SH.planetRingVert, fragmentShader: SH.planetRingFrag, uniforms: { uR: { value: [r * 1.35, r * 2.3] }, uSeed: mat.uniforms.uSeed, uHue: U.uHue, uVis: mat.uniforms.uVis, uSun: mat.uniforms.uSun, uPR: { value: r } } })));
+    ring.renderOrder = 61 + i * 2; ring.frustumCulled = false; mesh.add(ring);
+  }
+  return { ...p, mesh, ring, mat };
+});
+function placePlanets(ch) {   // directions for this world's sky: up from the horizon, spread around you
+  const a0 = rand(0, TAU);
+  planets.forEach((p, i) => {
+    const az = a0 + i * rand(1.6, 2.4), el = i === 0 ? rand(0.25, 0.6) : rand(0.12, 0.8);
+    p.mesh.position.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)).multiplyScalar(PLANET_D);
+    p.mat.uniforms.uSeed.value = Math.random();
+    // lit from roughly behind you, from one side: you see mostly its day side, with a crescent of night
+    p.mat.uniforms.uSun.value.copy(p.mesh.position).normalize().negate().add(tmpP.set(rand(-0.9, 0.9), rand(0.1, 0.6), rand(-0.9, 0.9))).normalize();
+    if (p.ring) {   // the rings tilted toward you, so they show as a wide ellipse
+      tmpP.copy(p.mesh.position).normalize().multiplyScalar(-0.55).add(tmp.set(rand(-0.3, 0.3), 1, rand(-0.3, 0.3))).normalize();
+      p.ring.quaternion.setFromUnitVectors(tmp.set(0, 0, 1), tmpP);
+    }
+  });
+}
+
+// The shockwave you send from your left hand: two rings of light that fly away ahead of you, widening, and a
+// third that spreads out level all around you, a little below
+const waveRings = [0, 1, 2].map(() => {
+  const m = new THREE.Mesh(new THREE.TorusGeometry(1, 0.014, 6, 192), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uHue: U.uHue, uFade: { value: 0 }, uAge: { value: 0 } }, vertexShader: SH.ringVert, fragmentShader: SH.ringFrag }));
+  m.visible = false; m.frustumCulled = false; m.renderOrder = 20; scene.add(m); return m;
+});
+const wave = { t: 99, at: new THREE.Vector3(), fwd: new THREE.Vector3() };
+function burstRings(at, fwd) {
+  wave.t = 0; wave.at.copy(at); wave.fwd.copy(fwd).normalize();
+  waveRings[0].quaternion.setFromUnitVectors(tmp2.set(0, 0, 1), wave.fwd); waveRings[1].quaternion.copy(waveRings[0].quaternion);
+  waveRings[2].rotation.set(Math.PI / 2, 0, 0);
+}
+function updateRings(dt) {
+  wave.t += dt;
+  waveRings.forEach((m, i) => {
+    const t = wave.t - (i === 1 ? 0.18 : 0), on = t > 0 && t < 3.5;
+    m.visible = on; if (!on) return;
+    if (i < 2) {   // flying ahead, widening as it goes
+      const go = 14 * t;
+      m.position.copy(wave.at).addScaledVector(wave.fwd, go); m.scale.setScalar(0.4 + go * 0.45);
+    } else { m.position.copy(wave.at); m.position.y -= 1.1; m.scale.setScalar(0.3 + 13 * t); }   // level, all around you
+    m.material.uniforms.uFade.value = Math.min(1, t * 8) * Math.exp(-t * 0.8) * (1 - THREE.MathUtils.smoothstep(t, 2.6, 3.5)) * (i === 1 ? 0.7 : 1);
+    m.material.uniforms.uAge.value = t;
+  });
+}
 
 // =====================================================================
 // Mirrored light painting
@@ -322,13 +405,16 @@ function applyChapter(idx) {
   const ch = CHAPTERS[idx];
   perf.ceil = 1;
   state.chapter = idx; state.chTime = 0; state.sinceAutoPortal = 0; state.nextEvent = rand(10, 18);
-  U.uW.value = ch.world; U.uSky.value = ch.sky; state.skyMix = 0; state.skyFading = false;
-  const sp = SPACE[ch.world]; U.uScale.value = sp.scale; U.uFar.value = sp.far; U.uFog.value = sp.fog; state.corridorTarget = sp.corridor; U.uChamber.value = sp.chamber;
+  U.uW.value = ch.world; U.uSky.value = U.uSky2.value = ch.sky; state.skyMix = 0; state.skyFading = false;
+  const sp = SPACE[ch.world]; U.uScale.value = sp.scale; U.uFar.value = sp.far; U.uFog.value = sp.fog; state.corridorTarget = U.uCorridor.value = sp.corridor; U.uChamber.value = sp.chamber;
   dna.set(...(ch.dna || [rand(-0.4, 0.4), rand(-1, 1), rand(-1, 1), rand(-1, 1)])); dnaTarget.copy(dna);
+  U.uPathAmp.value = PATH.amp; U.uPathBob.value = PATH.bob; U.uPathLift.value = PATH.lift; U.uPathOff.value.set(PATH.ox, PATH.oy);
   worlds.setWorld(ch);
   state.fold = ch.fold; state.meltBase = state.meltTarget = ch.melt; state.eyesBase = state.eyes = eyeLevel(ch);
   state.invertTarget = 0; state.timeTarget = 1; music.slow(false); state.bend = 0; state.bendBoost = 0; state.boostSmooth = 0; state.swellRide = 0; state.rideSpeed = 0; state.beatsDone = new Set(); U.uSwell.value.set(0, 0);
-  for (const e of eyeData) e.alive = false;
+  placePlanets(ch);
+  // the journey never runs out: as its last world begins, the next one is planned and built
+  if (state.mode === 'journey' && idx >= CHAPTERS.length - 1) { const more = makeJourney(false, ch.world); CHAPTERS.push(...more); worlds.prepare(more); }
   music.setChapter(ch); music.setMelt(state.meltTarget);
 }
 function headWorld(out) { rig.updateMatrixWorld(); return out.copy(camera.position).applyMatrix4(rig.matrixWorld); }
@@ -337,48 +423,74 @@ const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tmp3 = new THREE.Ve
 
 function nextChapterIndex() {
   if (state.mode === 'journey') return state.chapter + 1;
-  // pilot: endless, freshly generated worlds
-  CHAPTERS.push(makeChapter(pick(FAMILIES.filter(f => f.w !== CHAPTERS[state.chapter].world)), rand(0.35, 1)));
-  return CHAPTERS.length - 1;
+  // pilot: endless, freshly generated worlds (one is picked and built ahead, then kept until you go there)
+  if (state.pilotNext == null || state.pilotNext <= state.chapter) {
+    CHAPTERS.push(makeChapter(pick(FAMILIES.filter(f => f.w !== CHAPTERS[state.chapter].world)), rand(0.35, 1)));
+    state.pilotNext = CHAPTERS.length - 1; worlds.prepare([CHAPTERS[state.pilotNext]]);
+  }
+  return state.pilotNext;
 }
-function openPortal() {
-  if (state.tr.phase === 'in') return;           // already collapsing into a new world
-  if (state.mode === 'journey' && state.chapter >= CHAPTERS.length - 1) { finishJourney(); return; }
-  openPortalAhead();   // X / double pinch: a portal opens ahead of you
+function openPortal() {   // X / double pinch: a portal opens ahead of you
+  if (state.tr.phase === 'in' || state.dive) return;
+  openPortalAhead();
 }
-function openPortalAhead() {
-  if (portal.userData.active || state.tr.phase !== 'none') return;
-  if (state.mode === 'journey' && state.chapter >= CHAPTERS.length - 1) { finishJourney(); return; }
+// Opens the portal ahead (returns false if the next world isn't fully built yet: then it's tried again shortly)
+function openPortalAhead(big = false) {
+  if (portal.userData.active || state.tr.phase !== 'none') return false;
   const next = nextChapterIndex(), ch = CHAPTERS[next];
-  { const sp = SPACE[ch.world]; PU.uScale.value = sp.scale; PU.uFar.value = Math.min(sp.far, 90); PU.uFog.value = sp.fog; }
-  PU.uW.value = ch.world; PU.uSky.value = ch.sky; PU.uFold.value = 0; PU.uMelt.value = 0; PU.uDna.value.set(...ch.dna);
+  if (!worlds.ready(ch)) { worlds.prepare([ch]); return false; }
   headWorld(head);
+  let zJoin;
   if (state.mode === 'journey') {
-    // close enough that you reach it in a few seconds, at any speed
-    const zp = head.z - THREE.MathUtils.clamp(state.curSpeed * 5, 24, 70);
+    // on the path, close enough that you reach it in a few seconds at any speed
+    const zp = head.z - THREE.MathUtils.clamp(state.curSpeed * 6, 30, 80);
     const [x, y] = pathXY(zp);
-    portal.position.set(x, y, zp);
+    portal.position.set(x, y + (big ? 1.2 : 0), zp);
     portal.userData.normal.set(-pathDX(zp), 0, -1).normalize();
+    zJoin = zp;
   } else {
     headForward(tmp); tmp.y *= 0.3; tmp.normalize();
     portal.position.copy(head).addScaledVector(tmp, 14);
     portal.userData.normal.copy(tmp);
+    zJoin = portal.position.z;
   }
   portal.lookAt(tmp2.copy(portal.position).add(portal.userData.normal));
-  portal.userData.side = Math.sign(tmp3.copy(head).sub(portal.position).dot(portal.userData.normal)) || -1;
-  portal.userData.next = next; portal.userData.active = true; portal.userData.born = state.clockNow;
-  portal.visible = true;
+  // the next world, as it will be when you arrive
+  const sp = SPACE[ch.world];
+  PU.uW.value = ch.world; PU.uSky.value = PU.uSky2.value = ch.sky; PU.uSkyMix.value = 0;
+  PU.uScale.value = sp.scale; PU.uFar.value = sp.far; PU.uFog.value = sp.fog; PU.uChamber.value = sp.chamber; PU.uCorridor.value = sp.corridor;
+  PU.uDna.value.set(...ch.dna); PU.uFold.value = 0; PU.uMelt.value = 0; PU.uInvert.value = 0; PU.uBend.value = 0; PU.uCollapse.value = 0;
+  Object.assign(PPATH, joinPath(ch, zJoin));
+  PU.uPathAmp.value = PPATH.amp; PU.uPathBob.value = PPATH.bob; PU.uPathLift.value = PPATH.lift; PU.uPathOff.value.set(PPATH.ox, PPATH.oy);
+  worldsB.setWorld(ch);
+  cubeRestart(portalCube, false);
+  portal.userData.next = next; portal.userData.active = true; portal.userData.born = state.clockNow; portal.userData.big = big ? 1.9 : 1;
+  portal.scale.setScalar(0.01); portal.visible = true;
+  return true;
 }
+function closePortal() { portal.userData.active = false; portal.visible = false; worldsB.setWorld(null); skyNext.visible = false; depthReset.visible = false; }
 function enterPortal() {
-  portal.userData.active = false; portal.visible = false;
-  switchWorld(portal.userData.next);
+  const next = portal.userData.next;
+  closePortal();
+  enterWorld(next, PPATH, true);
 }
-// Arrive in the next world: you're already inside its sky (that's what the portal showed); its landscape forms
-// out of the haze around you over a second and a half.
-function switchWorld(next) {
-  if (state.tr.phase !== 'none') return;
-  applyChapter(next); U.uAppear.value = 0;
-  state.flash = Math.max(state.flash, 0.2); state.waveAge = 0; headWorld(head); U.uWaveOrigin.value.copy(head);
+// Make chapter `next` the world you're in. Its flight path continues the one you're on from where you are (any
+// difference in climb rate is eased out over a second). Through a portal, everything is already exactly as you saw
+// it inside the ring, so nothing changes; otherwise (out of the eye's darkness) the sky is built at once.
+function enterWorld(next, P, viaPortal) {
+  headWorld(head);
+  const z = rig.position.z, ch = CHAPTERS[next];
+  if (!P) P = joinPath(ch, z);
+  if (state.mode === 'journey') {
+    state.ycv += state.curSpeed * (pathDYFor(P)(z) - pathDYFor(PATH)(z));   // (moving toward -z)
+    state.yc += pathXY(z)[1] - pathFor(P)(z)[1];
+  }
+  Object.assign(PATH, P);
+  applyChapter(next);
+  if (viaPortal) cubeAdopt(mainCube, portalCube); else cubeRestart(mainCube, true);
+  U.uAppear.value = 1;
+  state.melt = state.meltTarget = state.meltBase = 0; state.invert = state.invertTarget = 0; state.fold = 0;
+  if (state.mode === 'pilot') state.pilotNext = null;
   music.collapseSound(0.6);
 }
 // The world caves in on itself (1.6 s), the new one is born out of the wreckage (2.2 s)
@@ -388,7 +500,7 @@ function collapseInto(next, onSwitch) {
   if (state.dive && state.dive.phase !== 'approach') return;   // already inside the eye
   cancelDive();
   state.tr = { phase: 'in', c: state.tr.phase === 'out' ? state.tr.c : 0, kind: Math.floor(Math.random() * 4), next, onSwitch };
-  portal.userData.active = false; portal.visible = false;
+  closePortal();
   music.collapseSound(COLLAPSE_IN);
   for (const b of birds) b.v.multiplyScalar(0.3);
 }
@@ -398,7 +510,7 @@ function updateCollapse(dt) {
     tr.c += dt / COLLAPSE_IN;
     if (tr.c >= 1) {
       tr.c = 1; tr.phase = 'out';
-      if (tr.onSwitch) tr.onSwitch(); else applyChapter(tr.next);
+      if (tr.onSwitch) tr.onSwitch(); else enterWorld(tr.next, null, false);
       if (state.tr !== tr) return;   // the switch went back to the start screen
       state.flash = 0.15; state.waveAge = 0; headWorld(head); U.uWaveOrigin.value.copy(head);
       for (const b of birds) b.v.add(tmp.randomDirection().multiplyScalar(5));
@@ -412,36 +524,49 @@ function updateCollapse(dt) {
   U.uCollapse.value = c * c * (3 - 2 * c);   // ease in and out both ways, no snap
   U.uCollapseKind.value = tr.kind;
 }
-function finishJourney() {
-  if (state.dive || state.tr.phase !== 'none') return;
-  if (state.eyeMode !== 'off' && !state.eyesHidden) startDive('loop');
-  else { loopJourney(); U.uAppear.value = 0; }
-}
-// A fresh journey, starting at the ocean again, picked up wherever you are (the dive's darkness hides the jump)
-function loopJourney() {
-  CHAPTERS = makeJourney(); PATH.amp = PATH.bob = 1; PATH.lift = 0;
-  state.s = 0; state.heading = 0; rig.position.set(0, 0, 0); state.vel.set(0, 0, 0);
-  portal.userData.active = false; portal.visible = false;
-  worlds.prepare(CHAPTERS);
-  applyChapter(0);
-}
+const pn = new THREE.Vector3(), pu = new THREE.Vector3(), pv = new THREE.Vector3(), pAxis = new THREE.Vector3(), pCorner = [0, 1, 2, 3].map(() => new THREE.Vector3());
+const coneView = new THREE.Frustum();
 function updatePortal(dt) {
   if (!portal.userData.active) return;
-  const age = state.clockNow - portal.userData.born;
-  const grow = Math.min(1, age / 1.5);
-  portal.scale.setScalar(0.01 + grow * (1 + 0.04 * Math.sin(age * 4)));
+  const ud = portal.userData, age = state.clockNow - ud.born;
+  const rel = tmp.copy(head).sub(portal.position), along = rel.dot(ud.normal);
+  const lateral = rel.addScaledVector(ud.normal, -along).length(), dist = -along;   // dist: how far in front of the ring you are
+  // it opens over a second and a half; in the last few metres it widens, so it fills your whole view as you reach it
+  const grow = Math.min(1, age / 1.5), engulf = THREE.MathUtils.clamp((7 - dist) / 7, 0, 1);
+  const s = ud.big * (0.01 + grow * (1 + 0.04 * Math.sin(age * 4))) * (1 + 1.8 * engulf * engulf);
+  portal.scale.setScalar(s);
+  portalMask.material.depthTest = !(ud.big > 1 || dist < 7);   // (drawn first: nothing of this world gets in front of it)
   rim2.rotation.z += dt * 0.7; rim3.rotation.z -= dt * 0.4;
-  rimMat.color.setHSL((state.hue + age * 0.2) % 1, 1, 0.6);
-  const rel = tmp.copy(head).sub(portal.position);
-  const along = rel.dot(portal.userData.normal);
-  const side = Math.sign(along) || portal.userData.side;
-  if (side !== portal.userData.side) {
-    const lateral = rel.addScaledVector(portal.userData.normal, -along).length();
-    // on the journey you always go through; in pilot you have to aim
-    if (state.mode === 'journey' || lateral < PORTAL_R * 1.15) { enterPortal(); return; }
-    portal.userData.side = side;
+  rimMat.color.setHSL((state.hue + age * 0.2) % 1, 1, 0.6); rimMat.opacity = 1 - engulf;
+  // go through while it still covers everything ahead (right at the ring the camera's near plane would clip it)
+  const reach = 0.6 + Math.max(0, state.curSpeed) * dt * 1.5;
+  const inside = state.mode === 'journey' || lateral < PORTAL_R * s * 1.05;
+  if (dist < reach && dist > -0.3 && inside) { enterPortal(); return; }
+  if (state.mode === 'pilot' && portal.position.distanceTo(head) > 120) closePortal();
+}
+// the next world is only built where it can show through the ring: a view cone from your head through it
+function updatePortalWorld() {
+  const on = portal.visible && portal.userData.active;
+  depthReset.visible = on;
+  if (!on) { worldsB.update(camera, head, false); return; }
+  const ud = portal.userData, r = PORTAL_R * portal.scale.x * 1.2;
+  pn.copy(ud.normal); const dist = -tmp.copy(head).sub(portal.position).dot(pn);
+  if (dist < r * 1.2) { worldsB.update(camera, head, true); return; }   // nearly there: it fills the view anyway
+  pu.set(0, 1, 0).cross(pn).normalize(); pv.crossVectors(pn, pu);
+  pCorner[0].copy(portal.position).addScaledVector(pu, r).addScaledVector(pv, r);
+  pCorner[1].copy(portal.position).addScaledVector(pu, -r).addScaledVector(pv, r);
+  pCorner[2].copy(portal.position).addScaledVector(pu, -r).addScaledVector(pv, -r);
+  pCorner[3].copy(portal.position).addScaledVector(pu, r).addScaledVector(pv, -r);
+  pAxis.copy(portal.position).addScaledVector(pn, 10);
+  const P = coneView.planes;
+  for (let k = 0; k < 4; k++) {
+    P[k].setFromCoplanarPoints(head, pCorner[k], pCorner[(k + 1) % 4]);
+    if (P[k].distanceToPoint(pAxis) < 0) P[k].negate();
+    P[k].constant += 3;   // a little margin
   }
-  if (state.mode === 'pilot' && portal.position.distanceTo(head) > 120) { portal.userData.active = false; portal.visible = false; }
+  P[4].setFromNormalAndCoplanarPoint(pn, portal.position); P[4].constant += 3;   // only what's beyond the ring
+  P[5].setFromNormalAndCoplanarPoint(tmp2.copy(pn).negate(), tmp3.copy(portal.position).addScaledVector(pn, 1500));
+  worldsB.update(camera, head, true, coneView);
 }
 
 // =====================================================================
@@ -449,6 +574,7 @@ function updatePortal(dt) {
 // =====================================================================
 function shockwave(originWorld) {
   state.waveAge = 0; U.uWaveOrigin.value.copy(originWorld);
+  burstRings(originWorld, headForward(tmp3));
   music.shockSound();
   const local = rig.worldToLocal(tmp.copy(originWorld));
   for (const b of birds) b.v.add(tmp2.copy(b.p).sub(local).normalize().multiplyScalar(9));
@@ -457,7 +583,7 @@ function shockwave(originWorld) {
 function mutate(quiet) {
   if (CHAPTERS[state.chapter].reality) { state.bendBoost += 0.1; state.flash = Math.max(state.flash, 0.35); }
   dnaTarget.set(rand(-1, 1), rand(-1, 1), rand(-1, 1), rand(-1, 1));
-  state.hueVel += rand(0.15, 0.45); if (!quiet) state.flash = Math.max(state.flash, 0.3);
+  state.hueVel += rand(0.5, 0.9); if (!quiet) state.flash = Math.max(state.flash, 0.3);
   if (!quiet) music.mutateSound();
 }
 function cycleFold() {
@@ -480,8 +606,8 @@ const HAPPENINGS = {
   melt: () => { state.meltTarget = 1; music.setMelt(1); later(rand(8, 14), () => { state.meltTarget = state.meltBase; music.setMelt(state.meltBase); }); },
   invert: () => { state.invertTarget = 1; music.invertSound(); later(rand(6, 10), () => { state.invertTarget = 0; }); },
   eyeStorm: () => {
-    if (state.eyeMode === 'off' || (state.eyeMode === 'some' && (state.eyesBase === 0 || Math.random() < 0.6))) { HAPPENINGS.hueSpin(); return; }
-    state.eyes = state.eyeMode === 'lots' ? 1 : 0.6; for (const e of eyeData) e.alive = false; later(rand(12, 18), () => { state.eyes = state.eyesBase; });
+    if (state.eyeMode !== 'lots') { HAPPENINGS.hueSpin(); return; }   // swarms of eyes only with "Lots"
+    state.eyes = 1; later(rand(12, 18), () => { state.eyes = state.eyesBase; });
   },
   hueSpin: () => { state.hueVel += rand(0.8, 1.6); },
   ripple: () => { headWorld(head); headForward(tmp); shockwave(tmp2.copy(head).addScaledVector(tmp, rand(25, 40))); },
@@ -607,50 +733,42 @@ function readOptions() {
   state.mode = radio('mode'); state.speedSetting = parseFloat(radio('speed'));
   state.comfort = radio('comfort') === 'on'; state.quality = radio('quality');
   state.eyeMode = radio('eyes'); state.eyesHidden = false;
-  perf.level = 0; perf.grace = 1.5; applyPerf();
+  perf.grace = 1.5; applyPerf();
 }
 
-// Frame-rate guard. One quality dial (perf.res, 0..1) that drops fast when frames run late and creeps back up
-// while they're on time. The lower half trades away geometry detail (how far out the fine meshes reach),
-// the upper half the sky's resolution. The landscape itself is always drawn at full headset resolution.
-const perf = { level: 0, avg: 1 / 72, slow: 0, good: 0, t: 0, grace: 0, rate: 72, res: 0.6, safe: 0.3, ceil: 1, failAt: -99 };
-const PERF_STEPS = { smooth: [64, 52, 42, 34], sharp: [90, 72, 56, 42] };
-const RES = { min: 0, max: 1 };
-// From the top of the dial down: sky resolution, then how far fine geometry reaches, then the Quest's own
-// edge blur (soft, not blocky, on clean geometry), then simpler surface patterns as the very last step.
+// Frame-rate guard. One quality dial (perf.res, 0..1). It judges by missed frames (a frame that took more than
+// one and a half refreshes), not by the average frame time, which jitters around the budget even when nothing is
+// being drawn. More than about one frame in eight missed over a second and a half: a step down. Almost none for a
+// few seconds: a small step back up (never above a level that failed in this world).
+// From the top of the dial down: how far the fine geometry reaches, then a little of the Quest's own edge blur,
+// then simpler surface patterns as the very last step. The sky (cube maps) and the landscape stay sharp throughout.
+const perf = { res: 0.8, ceil: 1, t: 0, win: 0, drops: 0, frames: 0, good: 0, grace: 0, rate: 72, failAt: -99, level: 0 };
 const clamp01 = x => Math.min(1, Math.max(0, x));
-perf.bgRes = () => 0.55 + 0.25 * clamp01((perf.res - 0.5) / 0.5);
-perf.detail = () => 0.75 + 0.25 * clamp01((perf.res - 0.15) / 0.35);
-perf.fov = () => clamp01(1 - perf.res / 0.25) * 0.35;
-perf.lite = () => (perf.res < 0.06 ? 1 : 0);
-perf.skyInset = () => 0.75 + 0.25 * clamp01((perf.res - 0.4) / 0.4);   // the sky's sharp middle: 0.75 .. full resolution
+perf.detail = () => 0.7 + 0.3 * clamp01(perf.res / 0.6);
+perf.fov = () => clamp01(1 - perf.res / 0.3) * 0.3;
+perf.lite = () => (perf.res < 0.08 ? 1 : 0);
+perf.faces = () => 1;   // sky cube faces per frame
 function applyPerf() {
-  const q = state.quality === 'sharp' ? 'sharp' : 'smooth';
-  U.uSteps.value = PERF_STEPS[q][perf.level];
-  U.uShadows.value = state.quality === 'sharp' && perf.level === 0 ? 1 : 0;
+  U.uSteps.value = 64; U.uShadows.value = 0;
   U.uLite.value = perf.lite();
   if (renderer.xr.isPresenting) renderer.xr.setFoveation(perf.fov());
 }
 function perfWatch(rawDt) {
-  if (!renderer.xr.isPresenting || state.paused || !state.started || rawDt <= 0 || rawDt > 0.2) return;
+  if (!renderer.xr.isPresenting || state.paused || !state.started || rawDt <= 0 || rawDt > 0.25) return;
   perf.t += rawDt;
-  const budget = 1 / perf.rate;
-  if (perf.grace > 0) { perf.grace -= rawDt; perf.avg = budget; return; }   // let a change settle before judging it
-  perf.avg += (rawDt - perf.avg) * 0.15;
-  if (perf.avg > budget * 1.1) { perf.slow += rawDt; perf.good = 0; } else { perf.good += rawDt; perf.slow = 0; }
-  if (perf.slow > 0.25) {
-    if (perf.res > RES.min + 0.001) {
-      perf.ceil = Math.min(perf.ceil, perf.res - 0.02); perf.failAt = perf.t;
-      perf.res = perf.res > perf.safe + 0.001 ? perf.safe : Math.max(RES.min, perf.res - 0.12);   // a step up that failed goes straight back to the last level that held
-      perf.safe = Math.min(perf.safe, perf.res);
-      applyPerf();
-    }
-    perf.slow = perf.good = 0; perf.grace = 0.4;
-  } else if (perf.good > 2.5) {
-    perf.safe = perf.res;   // held for 2.5 s
-    if (perf.res < Math.min(RES.max, perf.ceil) - 0.001) { perf.res = Math.min(RES.max, perf.ceil, perf.res + 0.04); applyPerf(); }
-    perf.good = 0; perf.grace = 0.3;
-  }
+  if (perf.grace > 0) { perf.grace -= rawDt; return; }   // let a change settle before judging it
+  perf.frames++; if (rawDt > 1.5 / perf.rate) perf.drops++;
+  perf.win += rawDt;
+  if (perf.win < 1.5) return;
+  const missed = perf.drops / perf.frames;
+  perf.win = perf.frames = perf.drops = 0;
+  if (missed > 0.12) {
+    if (perf.res > 0.001) { perf.ceil = Math.max(0, perf.res - 0.05); perf.failAt = perf.t; perf.res = Math.max(0, perf.res - 0.15); applyPerf(); }
+    perf.good = 0; perf.grace = 0.5;
+  } else if (missed < 0.03) {
+    perf.good += 1.5;
+    if (perf.good >= 4.5) { if (perf.res < perf.ceil - 0.001) { perf.res = Math.min(perf.ceil, perf.res + 0.05); applyPerf(); perf.grace = 0.3; } perf.good = 0; }
+  } else perf.good = 0;
 }
 
 // Pause while the Quest menu is open or the app is hidden.
@@ -662,135 +780,132 @@ function setPaused(p) {
 document.addEventListener('visibilitychange', () => { if (!renderer.xr.isPresenting) setPaused(document.hidden); });
 function begin() {
   overlay.classList.add('hidden'); state.started = true; if (document.activeElement) document.activeElement.blur();
-  CHAPTERS = makeJourney(); PATH.amp = PATH.bob = 1; PATH.lift = 0; cancelDive();
-  state.s = 0; state.yawOffset = 0; state.heading = 0; rig.position.set(0, 0, 0); state.vel.set(0, 0, 0); state.timers = [];
-  portal.userData.active = false; portal.visible = false; state.tr = { phase: 'none', c: 0, kind: 0, next: 0 }; U.uCollapse.value = 0;
+  CHAPTERS = makeJourney(); Object.assign(PATH, { amp: AMP, bob: SPACE[10].bob, lift: SPACE[10].lift, ox: 0, oy: 0 }); cancelDive();
+  state.s = 0; state.yawOffset = 0; state.heading = 0; rig.position.set(0, 0, 0); state.vel.set(0, 0, 0); state.timers = []; state.yc = state.ycv = 0; state.pilotNext = null;
+  closePortal(); state.tr = { phase: 'none', c: 0, kind: 0, next: 0 }; U.uCollapse.value = 0;
   worlds.prepare(CHAPTERS);   // start building the fractal worlds' geometry now
-  applyChapter(0); music.start();
+  for (const e of eyeData) { e.alive = false; e.vis = 0; }
+  applyChapter(0); cubeRestart(mainCube, true); music.start();
 }
 // =====================================================================
 // Rendering. The landscapes are real 3D geometry (worlds.js), drawn at full headset resolution.
-// Behind them, the sky is rendered per eye into a small texture by the original world shader in sky-only
-// mode, laid in with a smooth upscale; the landscape's distance haze samples that same texture.
+// The sky depends only on direction, so it's rendered into cube maps, a face per frame, as complete snapshots
+// that are cross-faded: seamless in every direction, the same for both eyes, and far cheaper than drawing it per
+// eye every frame. The landscape's distance haze samples the same cube maps.
 // =====================================================================
-const worldScene = new THREE.Scene();
-const worldMeshXR = new THREE.Mesh(sky.geometry, sky.material); worldMeshXR.frustumCulled = false; worldScene.add(worldMeshXR);
-const mkRT = () => new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
-const worldRT = [mkRT(), mkRT()], skyInsetRT = [mkRT(), mkRT()];
-const SKY_INSET = 0.42;   // the middle of each eye's view (about ±27°): the sky is drawn at full resolution there
-const mkCam = () => { const c = new THREE.PerspectiveCamera(); c.matrixAutoUpdate = false; c.matrixWorldAutoUpdate = false; return c; };
-const eyeCam = [mkCam(), mkCam()], portalCam = mkCam(), insetCam = mkCam(), insetM = new THREE.Matrix4();
-const compMats = [0, 1].map(i => new THREE.ShaderMaterial({
-  uniforms: { tWorld: { value: worldRT[i].texture }, uSize: { value: new THREE.Vector2(64, 64) },
-              tInset: { value: skyInsetRT[i].texture }, uInSize: { value: new THREE.Vector2(64, 64) }, uInRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uInOn: { value: 0 },
-              tFold: { value: null }, uVP: { value: new THREE.Matrix4() }, uFoldOn: { value: 0 }, uTime: U.uTime, uFold: U.uFold, uKAxis: U.uKAxis },
-  vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.BackSide, depthWrite: false, depthTest: false }));
-const comps = compMats.map((m, i) => { const o = new THREE.Mesh(new THREE.SphereGeometry(35, 48, 24), m); o.layers.set(i + 1); o.frustumCulled = false; o.renderOrder = -1; o.visible = false; scene.add(o); return o; });
+const SKY_FACE = 1280, PORTAL_FACE = 768;
+const cubeRig = new THREE.CubeCamera(0.1, 100, new THREE.WebGLCubeRenderTarget(4));   // (only for its six face cameras)
+cubeRig.coordinateSystem = renderer.coordinateSystem; cubeRig.updateCoordinateSystem(); cubeRig.updateMatrixWorld(true);
+const cubeCams = cubeRig.children;
+const isVec = v => !!v && (v.isVector2 || v.isVector3 || v.isVector4 || v.isMatrix4 || v.isColor);
+function makeSkyCube(size, src) {
+  const rts = [0, 1, 2].map(() => new THREE.WebGLCubeRenderTarget(size, { generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false }));
+  const uni = {}; for (const k in src) uni[k] = { value: isVec(src[k].value) ? src[k].value.clone() : src[k].value };
+  const sc = new THREE.Scene(), m = new THREE.Mesh(new THREE.SphereGeometry(10, 64, 32), new THREE.ShaderMaterial({ uniforms: uni, vertexShader: SH.worldVert, fragmentShader: SH.worldFrag, side: THREE.BackSide, depthTest: false, depthWrite: false }));
+  m.frustumCulled = false; sc.add(m);
+  return { rts, uni, src, sc, disp: { tSkyA: { value: null }, tSkyB: { value: null }, uSkyF: { value: 0 } }, A: null, B: null, build: null, face: 0 };
+}
+const mainCube = makeSkyCube(SKY_FACE, U), portalCube = makeSkyCube(PORTAL_FACE, PU);
+// one or more faces of the snapshot being built; shows A -> B cross-faded by how far the next one has got
+function cubeStep(C, faces) {
+  if (!C.build) {   // a new snapshot: every face of it sees the sky at the same moment
+    const shown = new Set([mainCube.A, mainCube.B, portalCube.A, portalCube.B]);
+    C.build = C.rts.find(r => !shown.has(r.texture)); C.face = 0;
+    for (const k in C.src) { const v = C.src[k].value; if (isVec(v)) C.uni[k].value.copy(v); else C.uni[k].value = v; }
+    C.uni.uBgOnly.value = 1; C.uni.uFold.value = 0; C.uni.uMtn.value = 0; C.uni.uPix.value = 0; C.uni.uSkipRect.value.set(-1, -1, -1, -1);
+  }
+  for (let n = 0; n < faces && C.face < 6; n++, C.face++) { renderer.setRenderTarget(C.build, C.face); renderer.render(C.sc, cubeCams[C.face]); }
+  if (C.face >= 6) { const t = C.build.texture; C.build = null; C.A = C.B || t; C.B = t; }
+  C.disp.tSkyA.value = C.A; C.disp.tSkyB.value = C.B; C.disp.uSkyF.value = C.build && C.A ? C.face / 6 : 0;
+}
+// start over (a new world without a portal): with `now`, the first snapshot is built straight away
+function cubeRestart(C, now) {
+  C.A = C.B = null; C.build = null; C.disp.tSkyA.value = C.disp.tSkyB.value = null;
+  if (now) { const xrOn = renderer.xr.enabled, prev = renderer.getRenderTarget(); renderer.xr.enabled = false; cubeStep(C, 6); renderer.xr.enabled = xrOn; renderer.setRenderTarget(prev); }
+}
+// through the portal: its sky becomes the main sky, exactly as it was
+function cubeAdopt(main, from) {
+  main.A = main.B = from.B || from.A; main.build = null; from.A = from.B = null; from.build = null;
+  main.disp.tSkyA.value = main.disp.tSkyB.value = main.A; main.disp.uSkyF.value = 0;
+}
+// the sky as you see it: a big sphere round your head, drawn behind everything else (and, for the main sky, not
+// inside the portal; the portal's own sky only inside it)
+const skyGeo = new THREE.SphereGeometry(800, 64, 32);
+const skyDisp = (disp, func) => { const m = new THREE.ShaderMaterial({ uniforms: disp, vertexShader: SH.skyCubeVert, fragmentShader: SH.skyCubeFrag, side: THREE.BackSide, depthWrite: false });
+  if (func !== undefined) { m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = func; m.stencilZPass = m.stencilZFail = m.stencilFail = THREE.KeepStencilOp; } return m; };
+const skyMain = new THREE.Mesh(skyGeo, skyDisp(mainCube.disp, THREE.NotEqualStencilFunc)); skyMain.renderOrder = 50; skyMain.frustumCulled = false; scene.add(skyMain);
+const skyNext = new THREE.Mesh(skyGeo, skyDisp(portalCube.disp, THREE.EqualStencilFunc)); skyNext.renderOrder = 45; skyNext.frustumCulled = false; skyNext.visible = false; scene.add(skyNext);
 const SKY_LAYER_HIDDEN = 5;
-sky.layers.set(SKY_LAYER_HIDDEN);   // the sky is always drawn through the background pass now
-U.tBg0.value = worldRT[0].texture; U.tBg1.value = worldRT[1].texture;
+sky.layers.set(SKY_LAYER_HIDDEN);   // (the old sky sphere only flags whether a world is showing: hidden in the start-panel lobby and in passthrough)
+const mkCam = () => { const c = new THREE.PerspectiveCamera(); c.matrixAutoUpdate = false; c.matrixWorldAutoUpdate = false; return c; };
+const eyeCam = [mkCam(), mkCam()];
 const fit = (rt, w, h) => { if (rt.width !== w || rt.height !== h) rt.setSize(w, h); };
 const px4 = v => Math.max(64, Math.round(v / 4) * 4);
-const worlds = createWorlds({ SH, U, scene, camera, pathXY, detail: () => perf.detail() });
+const worlds = createWorlds({ SH, U, scene, camera, pathXY, detail: () => perf.detail(), sky: mainCube.disp });
+// the next world, seen through the portal: the same builder, drawn only inside the ring
+const worldsB = createWorlds({ SH, U: PU, scene, camera, pathXY: pathXYNext, detail: () => perf.detail(), sky: portalCube.disp, stencil: true, order: 20 });
 // Kaleidoscope with real geometry: draw sky + landscape per eye into a texture (with a wider view, so folded
-// directions still land inside it), then the background composite folds every view direction into it.
+// directions still land inside it), then a composite per eye folds every view direction into it.
+const compMats = [0, 1].map(i => new THREE.ShaderMaterial({
+  uniforms: { tWorld: { value: null }, uSize: { value: new THREE.Vector2(64, 64) }, tInset: { value: null }, uInSize: { value: new THREE.Vector2(64, 64) }, uInRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uInOn: { value: 0 },
+              tFold: { value: null }, uVP: { value: new THREE.Matrix4() }, uFoldOn: { value: 1 }, uTime: U.uTime, uFold: U.uFold, uKAxis: U.uKAxis },
+  vertexShader: SH.compositeVert, fragmentShader: SH.compositeFrag, side: THREE.BackSide, depthWrite: false, depthTest: false }));
+const comps = compMats.map((m, i) => { const o = new THREE.Mesh(new THREE.SphereGeometry(35, 48, 24), m); o.layers.set(i + 1); o.frustumCulled = false; o.renderOrder = -1; o.visible = false; scene.add(o); return o; });
 const foldRT = [0, 1].map(() => new THREE.WebGLRenderTarget(64, 64, { samples: 4, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
 const foldScene = new THREE.Scene();
-const foldBgMat = compMats[0].clone(); foldBgMat.uniforms.uFoldOn = { value: 0 };
-const foldBg = new THREE.Mesh(comps[0].geometry, foldBgMat); foldBg.frustumCulled = false; foldBg.renderOrder = -1; foldScene.add(foldBg);
+const foldBg = new THREE.Mesh(skyGeo, skyDisp(mainCube.disp)); foldBg.frustumCulled = false; foldBg.renderOrder = -1; foldScene.add(foldBg);
 const WIDEN = new THREE.Matrix4().makeScale(0.78, 0.78, 1);   // ~28% wider view for the folded pass
-const folding = () => meshWorlds && U.uFold.value > 0 && sky.visible && !state.passthrough;
-let meshWorlds = true;   // false = the old raymarched landscapes (kept for side-by-side checks)
-// The sky (and, with meshWorlds off, the old raymarched world) for each eye, into its texture.
+const folding = () => U.uFold.value > 0 && sky.visible && !state.passthrough;
+let meshWorlds = true;   // (kept for the test harness)
+// Before the main pass: the sky's next cube faces, and (kaleidoscope) the folded view per eye.
 function renderBackground() {
   const xr = renderer.xr, inXR = xr.isPresenting;
   let cams;
   if (inXR) { xr.updateCamera(camera); cams = xr.getCamera().cameras; }
   else { rig.updateMatrixWorld(true); camera.updateMatrixWorld(); cams = [camera]; }
   headWorld(head); U.uHead.value.copy(head);
-  const want = sky.visible;   // hidden in the start-panel lobby and in passthrough
-  comps.forEach((o, i) => { o.visible = want && !!cams[i]; o.position.copy(head); o.layers.set(inXR ? i + 1 : (i === 0 ? 0 : 7)); });
-  const canvas = renderer.domElement;
-  const vpW = inXR ? cams[0].viewport.z : canvas.width, vpH = inXR ? cams[0].viewport.w : canvas.height;
-  U.uBgInfo.value.set(vpW, vpH, inXR ? 2 : 1);
-  if (!want) return false;
-  worldMeshXR.position.copy(head);
-  U.uBgOnly.value = meshWorlds ? 1 : 0; U.uPix.value = 0; U.uSkipRect.value.set(-1, -1, -1, -1);
-  U.uMtn.value = meshWorlds ? 0 : 1;   // the mountains are geometry: keep them out of the soft background
-  const fold = folding(), foldN = U.uFold.value;
-  if (fold) U.uFold.value = 0;   // the composite does the folding
-  const res = meshWorlds ? (inXR ? perf.bgRes() : 0.6) : (inXR ? 0.45 : 1);
+  const want = sky.visible, fold = want && folding();
+  skyMain.position.copy(head); skyNext.position.copy(head); foldBg.position.copy(head);
+  skyMain.visible = want && !fold;
+  comps.forEach((o, i) => { o.visible = fold && !!cams[i]; o.position.copy(head); o.layers.set(inXR ? i + 1 : (i === 0 ? 0 : 7)); });
   const prevRT = renderer.getRenderTarget();
   xr.enabled = false;
-  for (let i = 0; i < Math.min(2, cams.length); i++) {
-    const w = px4(vpW * res), h = px4(vpH * res);
-    fit(worldRT[i], w, h); compMats[i].uniforms.uSize.value.set(w, h);
-    const ec = eyeCam[i], src = cams[i];
-    ec.matrixWorld.copy(src.matrixWorld); ec.matrixWorldInverse.copy(src.matrixWorldInverse);
-    ec.projectionMatrix.copy(src.projectionMatrix);
-    if (fold) ec.projectionMatrix.premultiply(WIDEN);
-    ec.projectionMatrixInverse.copy(ec.projectionMatrix).invert();
-    renderer.setRenderTarget(worldRT[i]); renderer.render(worldScene, ec);
-    // the sharp middle: same view, projection narrowed to the centre rectangle, at full eye resolution
-    const cm = compMats[i].uniforms; cm.uInOn.value = 0;
-    if (!fold && meshWorlds) {
-      const P = ec.projectionMatrix.elements, cx = -P[8], cy = -P[9];
-      insetM.set(1 / SKY_INSET, 0, 0, -cx / SKY_INSET, 0, 1 / SKY_INSET, 0, -cy / SKY_INSET, 0, 0, 1, 0, 0, 0, 0, 1);
-      insetCam.matrixWorld.copy(ec.matrixWorld); insetCam.matrixWorldInverse.copy(ec.matrixWorldInverse);
-      insetCam.projectionMatrix.multiplyMatrices(insetM, ec.projectionMatrix); insetCam.projectionMatrixInverse.copy(insetCam.projectionMatrix).invert();
-      const iw = px4(vpW * SKY_INSET * perf.skyInset()), ih = px4(vpH * SKY_INSET * perf.skyInset());
-      fit(skyInsetRT[i], iw, ih); cm.uInSize.value.set(iw, ih); cm.uInRect.value.set(cx, cy, SKY_INSET, SKY_INSET); cm.uInOn.value = 1;
-      renderer.setRenderTarget(skyInsetRT[i]); renderer.render(worldScene, insetCam);
-    }
-    if (portal.visible) {   // the next world's sky, for the inside of the portal
-      const pw = px4(vpW * 0.45), ph = px4(vpH * 0.45);
-      fit(portalRT[i], pw, ph); portalDiscs[i].material.uniforms.uSize.value.set(pw, ph);
-      portalCam.matrixWorld.copy(src.matrixWorld); portalCam.matrixWorldInverse.copy(src.matrixWorldInverse);
-      portalCam.projectionMatrix.copy(src.projectionMatrix); portalCam.projectionMatrixInverse.copy(src.projectionMatrixInverse);
-      portalSky.position.copy(head);
-      renderer.setRenderTarget(portalRT[i]); renderer.render(portalSkyScene, portalCam);
-    }
-  }
-  portalDiscs.forEach((m, i) => m.layers.set(inXR ? i + 1 : (i === 0 ? 0 : 7)));
-  U.uFold.value = foldN;
-  // kaleidoscope: sky + landscape into foldRT per eye, folded later by the composite
-  for (let i = 0; i < 2; i++) compMats[i].uniforms.uFoldOn.value = 0;
+  if (want) cubeStep(mainCube, perf.faces());
+  if (portal.visible) cubeStep(portalCube, portalCube.B ? 1 : 2);
+  skyNext.visible = portal.visible && !!portalCube.B;
   if (fold) {
-    const tb0 = U.tBg0.value, info = U.uBgInfo.value.clone();
     foldScene.add(worlds.group);   // (taken back below)
-    foldBg.position.copy(head);
+    const canvas = renderer.domElement, vpW = inXR ? cams[0].viewport.z : canvas.width, vpH = inXR ? cams[0].viewport.w : canvas.height;
     for (let i = 0; i < Math.min(2, cams.length); i++) {
-      const w = px4(vpW), h = px4(vpH);
-      fit(foldRT[i], w, h);
-      foldBgMat.uniforms.tWorld.value = worldRT[i].texture; foldBgMat.uniforms.uSize.value.set(worldRT[i].width, worldRT[i].height);
-      U.tBg0.value = worldRT[i].texture; U.uBgInfo.value.set(w, h, 1);
-      worlds.update(eyeCam[i], head, true);
-      renderer.setRenderTarget(foldRT[i]); renderer.clear(); renderer.render(foldScene, eyeCam[i]);
+      const ec = eyeCam[i], src = cams[i];
+      ec.matrixWorld.copy(src.matrixWorld); ec.matrixWorldInverse.copy(src.matrixWorldInverse);
+      ec.projectionMatrix.copy(src.projectionMatrix).premultiply(WIDEN); ec.projectionMatrixInverse.copy(ec.projectionMatrix).invert();
+      fit(foldRT[i], px4(vpW), px4(vpH));
+      worlds.update(ec, head, true);
+      renderer.setRenderTarget(foldRT[i]); renderer.clear(); renderer.render(foldScene, ec);
       const m = compMats[i].uniforms; m.uFoldOn.value = 1; m.tFold.value = foldRT[i].texture;
-      m.uVP.value.multiplyMatrices(eyeCam[i].projectionMatrix, eyeCam[i].matrixWorldInverse);
+      m.uVP.value.multiplyMatrices(ec.projectionMatrix, ec.matrixWorldInverse);
     }
     scene.add(worlds.group);
-    U.tBg0.value = tb0; U.uBgInfo.value.copy(info);
   }
   xr.enabled = true;
   renderer.setRenderTarget(prevRT);
-  U.uMtn.value = 1;
   return fold;
 }
 
 // ---- Temporary headset diagnostics (installed store app only): performance numbers, sent to the developer's Mac ----
-const DIAG_URL = 'https://candles-boulevard-restaurant-binary.trycloudflare.com/log';
+const DIAG_URL = 'https://amp-markers-mix-wake.trycloudflare.com/log';
 const diag = { frames: 0, slow: 0, dtSum: 0, gpuWorld: [], gpuMain: [], pending: [], last: 0, ext: undefined, gpu: '' };
 const diagOn = () => window.getDigitalGoodsService !== undefined || /[?&]diag\b/.test(location.search);
 function diagSend(kind) {
   if (!diagOn()) return;
   const s = renderer.xr.getSession(), bl = renderer.xr.getBaseLayer && renderer.xr.getBaseLayer(), cams = renderer.xr.isPresenting ? renderer.xr.getCamera().cameras : [];
   const med = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return +b[b.length >> 1].toFixed(2); };
-  const body = { kind, v: 33, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
+  const body = { kind, v: 34, t: +perf.t.toFixed(1), ua: navigator.userAgent, gpu: diag.gpu,
     fb: bl ? [bl.framebufferWidth || bl.textureWidth, bl.framebufferHeight || bl.textureHeight] : null, eye: cams[0] ? [cams[0].viewport.z, cams[0].viewport.w] : null,
     rates: s && s.supportedFrameRates ? [...s.supportedFrameRates] : null, rate: s ? s.frameRate : null,
-    q: +perf.res.toFixed(3), detail: +perf.detail().toFixed(2), bgRes: +perf.bgRes().toFixed(2), fov: +perf.fov().toFixed(2), lite: perf.lite(), safe: +perf.safe.toFixed(3), ceil: +perf.ceil.toFixed(3),
-    sky: [worldRT[0].width, worldRT[0].height], tris: worlds.stats.tris, draws: worlds.stats.draws, meshWorlds,
+    q: +perf.res.toFixed(3), detail: +perf.detail().toFixed(2), fov: +perf.fov().toFixed(2), lite: perf.lite(), ceil: +perf.ceil.toFixed(3),
+    sky: SKY_FACE, tris: worlds.stats.tris, draws: worlds.stats.draws, trisB: portal.visible ? worldsB.stats.tris : 0, portal: portal.visible,
     frames: diag.frames, avgMs: diag.frames ? +(diag.dtSum / diag.frames * 1000).toFixed(2) : null, slowPct: diag.frames ? +(100 * diag.slow / diag.frames).toFixed(1) : null,
     gpuWorldMs: med(diag.gpuWorld), gpuMainMs: med(diag.gpuMain), world: CHAPTERS[state.chapter] && CHAPTERS[state.chapter].world, started: state.started, menu: menuMesh.visible };
   diag.frames = diag.slow = diag.dtSum = 0; diag.gpuWorld = []; diag.gpuMain = [];
@@ -944,7 +1059,7 @@ const cursors = controllers.map(() => {
 });
 let lobbyHidden = [];
 function enterLobby() {   // everything except the panel, the backdrop, the camera and the hands goes dark
-  const keep = new Set([menuMesh, lobbyBg, rig, camera, ...controllers, ...comps, ...cursors, worlds.group]);
+  const keep = new Set([menuMesh, lobbyBg, rig, camera, ...controllers, ...comps, ...cursors, worlds.group, worldsB.group]);
   lobbyHidden = [...scene.children, ...rig.children].filter(o => !keep.has(o) && o.visible);
   lobbyHidden.forEach(o => (o.visible = false)); lobbyBg.visible = true;
 }
@@ -956,7 +1071,7 @@ function startFromVRMenu() { hideVRMenu(); readOptions(); begin(); }
 // Back to the start screen: at the end of the journey, by holding the left stick down, or Esc on a flat screen.
 function backToMenu() {
   state.started = false; state.tr = { phase: 'none', c: 0, kind: 0, next: 0 }; U.uCollapse.value = 0;
-  cancelDive(); portal.userData.active = false; portal.visible = false;
+  cancelDive(); closePortal();
   music.stop();
   if (renderer.xr.isPresenting) showVRMenu(); else overlay.classList.remove('hidden');
 }
@@ -1005,7 +1120,7 @@ async function startXR(mode, withMenu = false) {
   moteMat.uniforms.uScale.value = trailMat.uniforms.uScale.value = 1400;
   await renderer.xr.setSession(session);
   renderer.xr.setFoveation(0);   // no blocky edges
-  perf.rate = 72; perf.res = 0.6; perf.safe = 0.4; perf.ceil = 1; perf.level = 0; perf.grace = 1.5; applyPerf();
+  perf.rate = 72; perf.res = 0.8; perf.ceil = 1; perf.grace = 1.5; perf.win = perf.frames = perf.drops = perf.good = 0; applyPerf();
   if (session.updateTargetFrameRate && session.supportedFrameRates && [...session.supportedFrameRates].includes(72)) session.updateTargetFrameRate(72).catch(() => {});
   session.addEventListener('visibilitychange', () => setPaused(session.visibilityState !== 'visible'));
   setTimeout(() => diagSend('start'), 1500);
@@ -1044,12 +1159,14 @@ function swellAt(b) {   // crest position relative to you and its height (must m
   return [-220 + 330 * k, H];
 }
 const BEATS = [[0.04, 'swell'], [0.2, 'lift'], [0.27, 'columns'], [0.4, 'cracks']];
+const OCEAN_CALM = 22;   // seconds of plain sea and sky before anything starts to change
 function realityTick(dt) {
   const ch = CHAPTERS[state.chapter];
   state.boostSmooth += (state.bendBoost - state.boostSmooth) * Math.min(1, dt * 2);   // A skips ahead smoothly, never in a jump
-  const x = THREE.MathUtils.clamp((state.chTime - 2) / (ch.dur - 6) + state.boostSmooth, 0, 1);
+  const span = ch.dur - OCEAN_CALM - 4;
+  const x = THREE.MathUtils.clamp((state.chTime - OCEAN_CALM) / span + state.boostSmooth, 0, 1);
   state.bend = x;
-  const xs = THREE.MathUtils.clamp((state.chTime - 2) / (ch.dur - 6), 0, 1);   // the swell keeps its own clock so A never jerks you up or down
+  const xs = THREE.MathUtils.clamp((state.chTime - OCEAN_CALM) / span, 0, 1);   // the swell keeps its own clock so A never jerks you up or down
   const [off, H] = swellAt(xs), crestZ = rig.position.z + off, dz = rig.position.z - crestZ, w = dz > 0 ? 45 : 70;
   U.uSwell.value.set(crestZ, H);
   const ride = H * (1 + 0.25 * Math.sin(rig.position.x * 0.02 + 1.3)) * Math.exp(-dz * dz / (w * w));
@@ -1059,7 +1176,8 @@ function realityTick(dt) {
     state.beatsDone.add(kind);
     if (v - at < 0.05) { music.realityBeat(kind); if (kind !== 'swell') rumble(kind === 'lift' ? 0.8 : 0.5, kind === 'lift' ? 400 : 250); }
   } }
-  if (state.bend >= 1 && state.tr.phase === 'none') collapseInto(state.chapter + 1);
+  // reality has cracked open: a great portal rises out of the sea ahead, into the first world
+  if (state.bend >= 0.8 && !portal.userData.active && state.tr.phase === 'none' && !state.dive) openPortalAhead(state.mode === 'journey');
 }
 function rumble(strength, ms) {
   if (!renderer.xr.isPresenting) return;
@@ -1077,17 +1195,18 @@ function moveJourney(dt) {
   state.curSpeed += (target - state.curSpeed) * Math.min(1, dt * 1.2);
   state.s += state.curSpeed * dt;
   const z = -state.s, [x, y] = pathXY(z);
-  rig.position.set(x, y - 1.6, z);
-  const heading = Math.atan2(pathDX(z), 1);
-  state.heading += (heading - state.heading) * Math.min(1, dt * 1.5);
+  // where one world's path joins the next, a difference in climb rate is eased out (never a jolt)
+  const kk = 2.2; state.ycv += (-kk * kk * state.yc - 2 * kk * state.ycv) * dt; state.yc += state.ycv * dt;
+  rig.position.set(x, y - 1.6 + state.yc, z);
+  state.heading = Math.atan2(pathDX(z), 1);   // always facing exactly the way you're flying
   rig.rotation.y = state.heading + state.yawOffset;
   state.hue = (state.hue + input.ry * dt * 0.1 + 1) % 1;
   state.chTime += dt;
   if (ch.reality) { realityTick(dt); rig.position.y += state.swellRide; return; }
+  // the end of a world: the eye dive (the watchers' forest, and the last world of each journey), otherwise a portal
+  // (which waits, if need be, until the next world is completely built)
   if (state.chTime > ch.dur - 10 && !portal.userData.active && !state.dive && diveEligible(ch)) startDive(state.chapter + 1);
   if (state.chTime > ch.dur - 8 && !portal.userData.active && !state.dive) openPortalAhead();
-  // safety net: never get stuck in a chapter
-  if (state.chTime > ch.dur + 10 && state.tr.phase === 'none' && !state.dive) { if (state.chapter >= CHAPTERS.length - 1) finishJourney(); else { portal.userData.active = false; portal.visible = false; switchWorld(state.chapter + 1); } }
 }
 function movePilot(dt) {
   const maxSpeed = 5 * state.speedSetting * (1 + 3 * state.boost);
@@ -1117,21 +1236,24 @@ function snapTurn() {
 // Creatures
 // =====================================================================
 const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), s3 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), FWD = new THREE.Vector3(0, 0, 1);
+// eyes appear far ahead (they open up out of nothing, slowly), stay where they are as you pass, and are only
+// moved on once they're well behind you
 function spawnEye(e) {
+  const tube = [2, 8].includes(CHAPTERS[state.chapter].world);   // in a tunnel they hang inside it, near the walls
   if (state.mode === 'journey') {
-    const z = head.z - (12 + Math.random() * 110);
-    const [x, y] = pathXY(z), a = Math.random() * TAU, r = 6 + Math.random() * 10;
-    e.pos.set(x + Math.cos(a) * r, y + Math.sin(a) * r * 0.7, z);
+    const z = head.z - (35 + Math.random() * 95);
+    const [x, y] = pathXY(z), a = Math.random() * TAU, r = tube ? 2.1 + Math.random() * 0.7 : 7 + Math.random() * 10;
+    e.pos.set(x + Math.cos(a) * r, y + Math.sin(a) * r * (tube ? 1 : 0.7), z);
   } else {
-    tmp2.randomDirection().multiplyScalar(10 + Math.random() * 20);
+    tmp2.randomDirection().multiplyScalar(14 + Math.random() * 20);
     e.pos.copy(head).add(tmp2);
   }
-  e.size = 0.6 + Math.pow(Math.random(), 2) * 3.0; e.alive = true; e.blink = 0;
+  e.size = tube ? 0.3 + Math.random() * 0.45 : 0.6 + Math.pow(Math.random(), 2) * 3.0; e.alive = true; e.blink = 0; e.vis = 0;
   e.q.random(); e.look.randomDirection().multiplyScalar(6); e.nextGlance = state.clockNow + rand(0.5, 2);
 }
 const eyeCol = new THREE.Color(), lookAtM = new THREE.Matrix4(), qT = new THREE.Quaternion(), gaze = new THREE.Vector3();
 function diveEligible(ch) {
-  return state.mode === 'journey' && ch.world === 4 && state.eyeMode !== 'off' && !state.eyesHidden && state.chapter < CHAPTERS.length - 1;
+  return state.mode === 'journey' && (ch.world === 4 || ch.loopEnd) && state.eyeMode !== 'off' && !state.eyesHidden && state.chapter < CHAPTERS.length - 1;
 }
 function startDive(next) {
   if (state.dive || state.tr.phase !== 'none') return;
@@ -1178,12 +1300,12 @@ function updateDive(dt) {
     state.timeTarget = 1 - 0.6 * e;
     if (k >= 1) {
       diveEye.visible = false; d.phase = 'dark'; d.t = 0;
-      if (d.next === 'loop') loopJourney(); else applyChapter(d.next);
+      enterWorld(d.next, null, false);   // (in the dark: you come out in the next world)
       state.timeTarget = 1; pupilMat.uniforms.uFade.value = 1;
       pupilMat.uniforms.uDisk.value = 0; pupilMat.uniforms.uHole.value = 0; pupilMat.uniforms.uSeed.value = Math.random(); pupilMat.uniforms.uCenter.value.set(0, 0);
     }
   } else if (d.phase === 'dark') {
-    if (d.t > 0.6) { d.phase = 'open'; d.t = 0; for (const e of eyeData) e.blink = 1; }
+    if (d.t > 0.6 && (worlds.ready(CHAPTERS[state.chapter]) || d.t > 8)) { d.phase = 'open'; d.t = 0; for (const e of eyeData) e.blink = 1; }   // (opens once the new world is all there)
   } else if (d.phase === 'open') {
     const k = Math.min(1, d.t / 2.2), e = 1 - Math.pow(1 - k, 3);   // opens fast, then slows like a real pupil
     pupilMat.uniforms.uHole.value = e * 2.8;
@@ -1192,12 +1314,15 @@ function updateDive(dt) {
   }
 }
 function updateEyes(dt, kick) {
-  const beachEyes = state.eyeMode === 'off' ? 0 : state.eyeMode === 'lots' ? 0.6 : 0.2;
-  const count = state.eyesHidden ? 0 : Math.round((CHAPTERS[state.chapter].reality ? THREE.MathUtils.smoothstep(state.bend, 0.6, 0.95) * beachEyes : state.eyes) * EYES);
+  const ch = CHAPTERS[state.chapter];
+  const level = state.eyesHidden || state.eyeMode === 'off' ? 0 : ch.reality ? (state.eyeMode === 'lots' ? THREE.MathUtils.smoothstep(state.bend, 0.6, 0.95) * 0.6 : 0) : state.eyes;
+  const count = Math.round(level * EYES);
   eyeData.forEach((e, i) => {
-    if (i >= count) { m4.makeScale(0.0001, 0.0001, 0.0001); eyes.setMatrixAt(i, m4); return; }
-    const gone = state.mode === 'journey' ? e.pos.z > head.z + 6 : e.pos.distanceTo(head) > 36;
-    if (!e.alive || gone) spawnEye(e);
+    const want = i < count;
+    if (!want && (!e.alive || e.vis <= 0)) { e.alive = false; e.vis = 0; m4.makeScale(0.0001, 0.0001, 0.0001); eyes.setMatrixAt(i, m4); return; }
+    const gone = state.mode === 'journey' ? e.pos.z > head.z + 25 : e.pos.distanceTo(head) > 45;
+    if (want && (!e.alive || gone)) spawnEye(e);
+    e.vis = THREE.MathUtils.clamp(e.vis + (want ? dt / 1.6 : -dt / 0.8), 0, 1);   // eyes open up out of nothing, and close away
     // blink: a third eyelid sweeps across
     e.blink = Math.max(0, e.blink - dt * 2.2);
     if (Math.random() < dt * 0.08) e.blink = 1;
@@ -1211,7 +1336,8 @@ function updateEyes(dt, kick) {
     qT.setFromRotationMatrix(lookAtM);
     e.q.slerp(qT, Math.min(1, dt * 16));
     const melt = 1 - THREE.MathUtils.smoothstep(U.uCollapse.value, 0.6, 0.93);   // eyes dissolve into the light at the swap, so they never pop
-    const sz = e.size * (1 + 0.04 * kick) * (1 + 0.5 * U.uCollapse.value) * melt + 0.0001;
+    const vis = e.vis * e.vis * (3 - 2 * e.vis);
+    const sz = e.size * vis * (1 + 0.04 * kick) * (1 + 0.5 * U.uCollapse.value) * melt + 0.0001;
     eyes.setMatrixAt(i, m4.compose(e.pos, e.q, s3.set(sz, sz, sz)));
     eyes.setColorAt(i, eyeCol.setRGB(e.seed, Math.sin(Math.min(1, e.blink) * Math.PI), 0));
   });
@@ -1254,8 +1380,11 @@ function updateFlock(dt, now, kick, fire) {
 // =====================================================================
 const clock = new THREE.Clock();
 state.clockNow = 0;
-function frame() {
-  const rawDt = Math.min(clock.getDelta(), 0.1);
+let lastXRTime = 0;
+function frame(time) {
+  // in VR, frame times come from the headset's own frame clock (steady), not from when this code happened to run
+  let rawDt = Math.min(clock.getDelta(), 0.1);
+  if (renderer.xr.isPresenting && time) { if (lastXRTime && time > lastXRTime) rawDt = Math.min((time - lastXRTime) / 1000, 0.1); lastXRTime = time; } else lastXRTime = 0;
   perfWatch(rawDt);
   const dt = state.paused ? 0 : rawDt, now = (state.clockNow += dt);
   if (!state.paused) { if (renderer.xr.isPresenting) readXRInput(); else readDesktopInput(); }
@@ -1298,9 +1427,7 @@ function frame() {
   U.uMelt.value = state.melt; U.uWaveAge.value = state.waveAge; U.uFold.value = state.fold; U.uIntensity.value = state.intensity;
   U.uSkyMix.value = state.skyMix * state.skyMix * (3 - 2 * state.skyMix); U.uInvert.value = state.invert;
   U.uBend.value = state.bend; music.bend = state.bend;
-  { const sp = SPACE[CHAPTERS[state.chapter].world], k = Math.min(1, dt * 0.35);
-    PATH.amp += (sp.amp - PATH.amp) * k; PATH.bob += (sp.bob - PATH.bob) * k; PATH.lift += (sp.lift - PATH.lift) * k;
-    U.uPathAmp.value = PATH.amp; U.uPathBob.value = PATH.bob; U.uPathLift.value = PATH.lift;
+  { U.uPathAmp.value = PATH.amp; U.uPathBob.value = PATH.bob; U.uPathLift.value = PATH.lift; U.uPathOff.value.set(PATH.ox, PATH.oy);
     U.uCorridor.value += ((state.corridorTarget || 3.2) - U.uCorridor.value) * Math.min(1, dt * 1.5); }
   { const f = headForward(tmp3); f.y = 0; if (f.lengthSq() > 1e-4) U.uKAxis.value.lerp(f.normalize(), Math.min(1, dt * 2)).normalize(); }
   U.uPathOn.value = state.mode === 'journey' ? 1 : 0; U.uBubble.value = state.mode === 'journey' ? 1.2 : 1.8;
@@ -1332,21 +1459,27 @@ function frame() {
   if (state.started) { updateEyes(dt, kick); updateFlock(dt * state.timeScale, now, kick, fire); updatePortal(dt); }
 
   sky.position.copy(head); lobbyBg.position.copy(head); stars.position.copy(head);
-  { const isVoid = s => (s === 0 ? 1 : 0); starMat.uniforms.uVis.value = meshWorlds && CHAPTERS[state.chapter] && !CHAPTERS[state.chapter].reality ? isVoid(U.uSky.value) * (1 - U.uSkyMix.value) + isVoid(U.uSky2.value) * U.uSkyMix.value : 0;
+  { const isVoid = s => (s === 0 ? 1 : 0); starMat.uniforms.uVis.value = CHAPTERS[state.chapter] && !CHAPTERS[state.chapter].reality ? isVoid(U.uSky.value) * (1 - U.uSkyMix.value) + isVoid(U.uSky2.value) * U.uSkyMix.value : 0;
+    // planets share the night sky with the stars
+    const pv = THREE.MathUtils.clamp(starMat.uniforms.uVis.value * (1 - U.uInvert.value), 0, 1);
+    planetGroup.position.copy(head); planetGroup.visible = pv > 0.01 && sky.visible && !state.passthrough && !folding();
+    for (const p of planets) p.mat.uniforms.uVis.value = pv;
     starMat.uniforms.uPx.value = renderer.xr.isPresenting ? 1.3 : 1; stars.visible = starMat.uniforms.uVis.value > 0.01 && sky.visible; }
   vignetteMat.uniforms.uAmt.value = renderer.xr.isPresenting && state.comfort ? THREE.MathUtils.clamp((state.curSpeed + (CHAPTERS[state.chapter].reality ? state.rideSpeed * 1.5 : 0) - 2.5) / 9, 0, 0.75) : 0;
   vignette.visible = vignetteMat.uniforms.uAmt.value > 0.002;   // a full-screen layer: only draw it when it shows
   if (hudFade > 0) { hudFade -= dt; hudMesh.material.opacity = Math.min(1, hudFade, 4 - hudFade); } else hudMesh.material.opacity = 0;
 
   if (!renderer.xr.isPresenting) camera.rotation.set(-pitch, -yaw, 0, 'YXZ');
+  updateRings(dt);
   worlds.warm(renderer);   // upload freshly built meshes a couple at a time, never all at once
   let folded;
   { const h = diagBegin('world'); folded = renderBackground(); diagEnd(h); }
-  worlds.update(camera, head, !folded && meshWorlds && sky.visible && !state.passthrough);   // (when folded, it was drawn into the fold texture)
+  worlds.update(camera, head, !folded && sky.visible && !state.passthrough);   // (when folded, it was drawn into the fold texture)
+  updatePortalWorld();
   { const h = diagBegin('main'); renderer.render(scene, camera); diagEnd(h); }
   diagFrame(rawDt);
 }
 renderer.setAnimationLoop(frame);
 
 // lets the preview harness peek at what's going on (no effect on the experience)
-window.__dream = { frame, backToMenu, finishJourney, birds, switchWorld, openPortalAhead, portal, loopJourney, worlds, renderBackground, setMeshWorlds: v => (meshWorlds = v), get perfInfo() { return { q: perf.res, detail: perf.detail(), bgRes: perf.bgRes() }; }, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, worldRT, comps, compMats, eyeCam, worldScene, worldMeshXR, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };
+window.__dream = { look: (y, p) => { yaw = y; pitch = p; }, frame, backToMenu, birds, enterWorld, enterPortal, openPortalAhead, closePortal, portal, portalMask, worlds, worldsB, renderBackground, updatePortalWorld, setMeshWorlds: v => (meshWorlds = v), get perfInfo() { return { q: perf.res, detail: perf.detail() }; }, diagSend, diag, showVRMenu, hideVRMenu, drawVRMenu, comps, compMats, eyeCam, mainCube, portalCube, cubeStep, cubeRestart, skyMain, skyNext, planets, planetGroup, waveRings, wave, shockwave, eyeData, PU, PPATH, pathXY, joinPath, sky, cursors, lasers, refreshMenu, get MENU_H() { return MENU_H; }, placeVRMenu, menuMesh, menuHits: () => menuHits, menuPoint, menuSelect, startFromVRMenu, startDive, cancelDive, diveEye, pupil, toggleEyes, perfWatch, applyPerf, readOptions, begin, cycleFold, mutate, toggleMelt, renderer, scene, camera, state, music, perf, setPaused, collapseInto, applyChapter, PATH, SPACE, U, processInputSources, controllers, input, get chapter() { return CHAPTERS[state.chapter]; }, chapters: () => CHAPTERS, happen, HAPPENINGS };

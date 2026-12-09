@@ -20,7 +20,7 @@ export const STYLES = {
   tribal:  { bpm: [100, 124], meters: [12, 16, 10], kit: 'tribal', bass: ['sub', 'roll', 'none'],       leads: ['chant', 'chirp', 'bells', 'chant'] },
   glitch:  { bpm: [118, 150], meters: [14, 10, 16, 12], kit: 'glitch', bass: ['acid', 'wobble', 'sub'], leads: ['glitchvox', 'chirp', 'bells', 'arp'] },
   psy:     { bpm: [136, 146], meters: [16],         kit: 'psy',    bass: ['roll', 'roll', 'acid'],      leads: ['arp', 'bells', 'glass', 'chant'] },
-  acid:    { bpm: [122, 132], meters: [16, 14],     kit: 'four',   bass: ['acid'],                      leads: ['choir', 'arp', 'chirp', 'glitchvox'] },
+  acid:    { bpm: [122, 132], meters: [16, 14],     kit: 'four',   bass: ['acid'],                      leads: ['choir', 'arp', 'chirp', 'bells'] },
   reality: { bpm: [72, 72],   meters: [16],         kit: null,     bass: ['none'],                      leads: ['none'] },
 };
 export const STYLE_NAMES = Object.keys(STYLES);

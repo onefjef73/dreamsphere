@@ -25,6 +25,7 @@ export const UNI = /* glsl */`
   uniform vec3 uHead;      // head position (deformation centre shared by both eyes)
   uniform float uLite;     // 1 = headset struggling: cheaper surface patterns
   uniform float uMtn;      // 0 = leave the ocean's distant mountains out (they're real geometry, drawn sharp)
+  uniform vec2 uPathOff;   // where this world's flight path joins the previous one (x, y offset)
 `;
 
 // Every helper the worlds share: palettes, noise, skies, the world shapes, the ocean, materials, the final grade.
@@ -46,7 +47,7 @@ export const COMMON = /* glsl */`
   float fbm(vec3 p){ float v = 0.0, a = 0.5; for(int i=0;i<4;i++){ v += a*noise(p); p = p*2.03 + vec3(1.7,9.2,3.1); a *= 0.5; } return v; }
 
   // Must match pathXY() in main.js
-  vec2 pathXY(float z){ return vec2((sin(z*0.031)*9.0 + sin(z*0.011)*14.0)*uPathAmp, sin(z*0.023)*3.5*uPathBob + 1.6 + uPathLift); }
+  vec2 pathXY(float z){ return vec2((sin(z*0.031)*9.0 + sin(z*0.011)*14.0)*uPathAmp, sin(z*0.023)*3.5*uPathBob + 1.6 + uPathLift) + uPathOff; }
 
   // ------------------------------- skies -------------------------------
   vec3 skyKaleido(vec3 d){
@@ -558,7 +559,7 @@ export const COMMON = /* glsl */`
       m.alb = mix(vec3(0.95), lin(dpal(f)), 0.35); m.metal = 1.0; m.rough = 0.16;
       m.emit = acc*pow(0.5 + 0.5*sin(q.z*1.4 - uTime*3.0), 30.0)*3.5;
     } else if(uW == 3){ // gold mandelbox
-      m.alb = mix(vec3(1.0, 0.72, 0.32), lin(dpal(f)), 0.25); m.metal = 1.0; m.rough = 0.26;
+      m.alb = mix(vec3(0.85, 0.52, 0.2), lin(dpal(f)), 0.3); m.metal = 0.55; m.rough = 0.34;   // (part metal: lit faces and shadows give the shapes body)
       m.emit = acc*smoothstep(0.62, 0.9, fbmL(q*0.8))*(0.5 + 3.0*k);
     } else if(uW == 4){ // glowing organic forest
       m.alb = lin(dpal(f + 0.15))*0.7; m.rough = 0.5; m.sss = 0.9;
@@ -808,11 +809,20 @@ export const eyeFrag = /* glsl */`
     // psychedelic rim light
     col += lin(pal(uHue + seed))*pow(1.0 - ndv, 3.0)*0.9;
 
-    // a translucent third eyelid sweeps across when it blinks
-    float edge = mix(1.3, -1.3, blink);
-    float cover = smoothstep(edge - 0.05, edge + 0.05, P.x) * step(0.001, blink);
-    vec3 mem = lin(pal(uHue + seed + 0.3))*0.35 + env(rf)*0.25;
-    col = mix(col, mem + col*0.25, cover*0.85);
+    // eyelids: when it blinks, an upper and a lower lid close over the front of the eye and open again
+    if(blink > 0.001){
+      float lidA = atan(P.y, P.z);                      // angle above / below the eye's line of sight
+      float open = mix(1.9, -0.02, blink);              // half-opening of the lids (radians): wide open .. shut
+      float front = smoothstep(-0.55, -0.2, P.z);       // the lids wrap the front of the eyeball only
+      float lid = front*max(smoothstep(open - 0.025, open + 0.025, lidA), smoothstep(open - 0.025, open + 0.025, -lidA));
+      if(lid > 0.0){
+        vec3 skin = lin(mix(vec3(0.82, 0.52, 0.48), pal(uHue + seed + 0.6), 0.3));
+        vec3 lc = skin*(wrap*keyC*0.75 + env(n)*0.45) + vec3(0.6, 0.1, 0.08)*pow(1.0 - ndv, 2.0)*0.3;
+        lc *= 0.55 + 0.45*smoothstep(0.0, 0.35, abs(abs(lidA) - open));   // a soft crease near the lid's edge
+        lc *= 1.0 - 0.85*exp(-pow((abs(lidA) - open)*30.0, 2.0));          // dark lash line right at the edge
+        col = mix(col, lc, lid);
+      }
+    }
 
     col = aces(col*1.25*uIntensity);
     gl_FragColor = vec4(pow(col, vec3(1.0/2.2)), 1.0);
@@ -942,4 +952,108 @@ export const compositeFrag = /* glsl */`
     if(k < 1.0) c = cr(tWorld, ndc*0.5 + 0.5, uSize);
     if(k > 0.0) c = mix(c, cr(tInset, q*0.5 + 0.5, uInSize), k);
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+  }`;
+
+// ---------------------------------------------------------------------------
+// The sky as you see it: sampled from its cube maps (two cross-faded snapshots)
+// ---------------------------------------------------------------------------
+export const skyCubeVert = /* glsl */`
+  varying vec3 vDir;
+  void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w*0.999999; }`;   // (always behind everything)
+export const skyCubeFrag = /* glsl */`
+  precision highp float;
+  uniform samplerCube tSkyA, tSkyB; uniform float uSkyF; varying vec3 vDir;
+  void main(){ vec3 d = normalize(vDir); gl_FragColor = vec4(mix(textureCube(tSkyA, d).rgb, textureCube(tSkyB, d).rgb, uSkyF), 1.0); }`;
+
+// ---------------------------------------------------------------------------
+// Planets in the night sky: a banded giant (kind 0), a cratered moon (1), a blue world with clouds (2)
+// ---------------------------------------------------------------------------
+export const planetVert = /* glsl */`
+  varying vec3 vL; varying vec3 vNw; varying vec3 vVw;
+  void main(){
+    vL = normalize(position);
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vNw = normalize(mat3(modelMatrix) * normal); vVw = cameraPosition - wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+const PLANET_NOISE = /* glsl */`
+  float hash(vec3 p){ p = fract(p*0.3183099 + 0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+  float noise(vec3 x){
+    vec3 i = floor(x), f = fract(x); f = f*f*(3.0-2.0*f);
+    return mix(mix(mix(hash(i), hash(i+vec3(1,0,0)), f.x), mix(hash(i+vec3(0,1,0)), hash(i+vec3(1,1,0)), f.x), f.y),
+               mix(mix(hash(i+vec3(0,0,1)), hash(i+vec3(1,0,1)), f.x), mix(hash(i+vec3(0,1,1)), hash(i+vec3(1,1,1)), f.x), f.y), f.z);
+  }
+  float fbm(vec3 p){ float v = 0.0, a = 0.5; for(int i=0;i<5;i++){ v += a*noise(p); p = p*2.03 + vec3(1.7,9.2,3.1); a *= 0.5; } return v; }
+  vec3 pal(float t){ return 0.5 + 0.5*cos(6.2831853*(t + vec3(0.0, 0.33, 0.67))); }
+`;
+export const planetFrag = /* glsl */`
+  precision highp float;
+  uniform float uKind, uSeed, uHue, uTime, uVis; uniform vec3 uSun;
+  varying vec3 vL; varying vec3 vNw; varying vec3 vVw;
+` + PLANET_NOISE + /* glsl */`
+  void main(){
+    vec3 N = normalize(vNw), V = normalize(vVw), p = normalize(vL);
+    float s = uSeed*17.0;
+    vec3 base, atm;
+    if(uKind < 0.5){
+      // gas giant: swirling bands, a big storm
+      float lat = p.y + 0.06*fbm(p*5.0 + s + vec3(uTime*0.004, 0.0, 0.0));
+      float b = 0.5 + 0.5*sin(lat*22.0 + s), b2 = fbm(vec3(lat*40.0, p.x*3.0 + uTime*0.003, s));
+      base = mix(pal(uHue*0.25 + uSeed + 0.08), pal(uHue*0.25 + uSeed + 0.42)*0.9, b)*(0.65 + 0.55*b2);
+      vec3 sc = normalize(vec3(0.6, -0.25, 0.75));
+      float st = smoothstep(0.32, 0.0, length(p - sc)*(1.0 + 0.4*sin(atan(p.x - sc.x, p.y - sc.y)*3.0 + length(p - sc)*30.0)));
+      base = mix(base, pal(uHue*0.25 + uSeed + 0.7)*1.1, st*0.8);
+      atm = pal(uHue*0.25 + uSeed + 0.1)*0.6;
+    } else if(uKind < 1.5){
+      // moon: grey dust, dark seas and craters
+      float m = fbm(p*3.0 + s), c = 0.0;
+      for(int i=0;i<3;i++){ vec3 q = p*(6.0 + float(i)*7.0) + s + float(i)*3.1; vec3 g = fract(q) - 0.5; float h = hash(floor(q)); float r = length(g); c += step(0.7, h)*(smoothstep(0.32, 0.25, r) - 0.6*smoothstep(0.38, 0.3, r)*smoothstep(0.24, 0.3, r)); }
+      base = vec3(0.62, 0.6, 0.58)*(0.55 + 0.6*m)*(1.0 - 0.25*smoothstep(0.45, 0.6, m)) - 0.15*c;
+      atm = vec3(0.0);
+    } else {
+      // a far blue world: oceans, a little land, drifting clouds
+      float land = smoothstep(0.5, 0.56, fbm(p*2.5 + s));
+      base = mix(vec3(0.03, 0.14, 0.42), vec3(0.18, 0.35, 0.16), land);
+      float cl = smoothstep(0.5, 0.75, fbm(p*4.0 + vec3(uTime*0.01, 0.0, s)));
+      base = mix(base, vec3(0.95), cl*0.85);
+      atm = vec3(0.35, 0.6, 1.0);
+    }
+    float ndl = dot(N, uSun);
+    vec3 col = base*(max(ndl, 0.0)*1.15 + 0.025);                        // a hard terminator, as in space
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+    col += atm*rim*smoothstep(-0.3, 0.4, ndl)*1.4;                        // a thin glowing atmosphere on the lit side
+    gl_FragColor = vec4(col, uVis);
+  }`;
+export const planetRingVert = /* glsl */`
+  varying vec3 vW; varying vec3 vC; varying float vR;
+  void main(){ vR = length(position.xy); vec4 wp = modelMatrix * vec4(position, 1.0); vW = wp.xyz; vC = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * wp; }`;
+export const planetRingFrag = /* glsl */`
+  precision highp float;
+  uniform vec2 uR; uniform float uSeed, uHue, uVis, uPR; uniform vec3 uSun;
+  varying vec3 vW; varying vec3 vC; varying float vR;
+` + PLANET_NOISE + /* glsl */`
+  void main(){
+    float x = (vR - uR.x)/(uR.y - uR.x);
+    float bands = 0.55 + 0.45*sin(x*60.0 + uSeed*20.0)*sin(x*23.0 + uSeed*7.0);
+    float a = smoothstep(0.0, 0.05, x)*smoothstep(1.0, 0.85, x)*bands*(1.0 - 0.8*smoothstep(0.42, 0.45, x)*smoothstep(0.5, 0.47, x));
+    // the planet's shadow across the rings
+    vec3 oc = vW - vC;
+    float b = dot(oc, uSun), h = b*b - dot(oc, oc) + uPR*uPR;
+    float lit = (h > 0.0 && -b - sqrt(h) > 0.0) ? 0.08 : 1.0;
+    vec3 col = mix(pal(uHue*0.25 + uSeed + 0.1), vec3(0.9, 0.85, 0.75), 0.5)*(0.25 + 0.75*lit);
+    gl_FragColor = vec4(col, a*0.85*uVis);
+  }`;
+
+// ---------------------------------------------------------------------------
+// Shockwave rings (left trigger): rainbow light, fading as they spread
+// ---------------------------------------------------------------------------
+export const ringVert = /* glsl */`
+  varying float vA;
+  void main(){ vA = atan(position.y, position.x); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+export const ringFrag = /* glsl */`
+  precision highp float;
+  uniform float uHue, uFade, uAge; varying float vA;
+  void main(){
+    vec3 c = 0.5 + 0.5*cos(6.2831853*(uHue + vA/6.2831853*2.0 - uAge*0.4 + vec3(0.0, 0.33, 0.67)));
+    gl_FragColor = vec4((c*1.3 + 0.25)*uFade, 1.0);
   }`;
